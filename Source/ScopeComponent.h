@@ -83,6 +83,22 @@ public:
     std::function<void (const juce::Image&)> onPreview;
     void setPreviewIntervalMs (int ms) { previewIntervalMs.store (ms); }
 
+    // Saves the picture as it is now as a PNG, much larger than the
+    // screen: the next frame is drawn once more at that size. onImageSaved
+    // says how it went, on the message thread. newImageFile is a file in
+    // the user's Pictures/CircleScope named by the time.
+    void saveImage (const juce::File&);
+    static juce::File newImageFile (const juce::String& extension = ".png");
+
+    // Saves the field on the screen (Field mode, not a spectrogram) as a
+    // volume: a block of voxels about the centre of the scene, each with
+    // the field's colour there and how solid it is. It is written as an
+    // NRRD file, and its cuts from back to front as PNGs in a folder
+    // beside it, named like it with " slices" added. onImageSaved says
+    // how it went, with the NRRD file; with no field there is none.
+    void saveVolume (const juce::File& nrrdFile);
+    std::function<void (const juce::File&, bool saved)> onImageSaved;
+
     float getFramesPerSecond() const noexcept { return framesPerSecond.load(); }
     juce::String getRendererName() const;
 
@@ -140,6 +156,9 @@ private:
     void timerCallback() override;
 
     bool usePanel (const PanelPlacement&, const scope::Mat3& orient, float halfWidth, scope::Vec3 shift = {});
+    void drawScene (GLuint screenFbo, int w, int h, float scale, double dtMs);
+    void saveWantedImage (GLuint screenFbo, int w, int h, float scale);
+    void saveWantedVolume (GLuint screenFbo, int w, int h);
     void capturePreview (GLuint screenFbo, int w, int h);
     void addTrajectoryGuides();
     void addGoniometerGuides (float correlation);
@@ -161,7 +180,7 @@ private:
     const bool showLabels;
     juce::OpenGLContext context;
 
-    std::unique_ptr<juce::OpenGLShaderProgram> lineShader, fieldShader, volumeShader, blurShader, blendShader, copyShader;
+    std::unique_ptr<juce::OpenGLShaderProgram> lineShader, fieldShader, volumeShader, voxelShader, blurShader, blendShader, copyShader;
     GLint linePosition = -1, lineColour = -1, lineOther = -1, lineDepth = -1;
     GLuint vbo = 0, vao = 0;
 
@@ -180,6 +199,9 @@ private:
     double lastFrameMs = 0.0, lastPreviewMs = 0.0, fpsWindowStartMs = 0.0;
     int framesInWindow = 0;
     std::atomic<float> framesPerSecond { 0.0f };
+
+    juce::SpinLock imageLock;
+    juce::File imageWanted, volumeWanted;            // where to save the next frame, or its field as a volume, if anywhere
 
     juce::SpinLock rendererNameLock;
     juce::String rendererName;

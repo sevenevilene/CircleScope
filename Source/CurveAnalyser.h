@@ -216,6 +216,7 @@ private:
     float correlation = 1.0f;
     scope::ColourScale colours;                      // the scene's, as it was when this frame began
     double lastFrameMs = 0.0;
+    bool scrubbed = false;                           // this frame is of a moment scrubbed to, not the newest
     double fieldCreep = 0.0, lastFieldMs = 0.0;      // Field mode: how far the locked picture has moved on, in samples
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CurveAnalyser)

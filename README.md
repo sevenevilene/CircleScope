@@ -284,7 +284,39 @@ audio effect, so use track automation there.
 show one band of the same audio.
 
 Full screen is clean: no controls, labels or cursor. Keys: `Esc`/`F` exit,
-`M` mode, `L` layout, `C` colour, `G` guides, `T` test tone.
+`M` mode, `L` layout, `C` colour, `G` guides, `T` test tone, `S` save an
+image, `V` save a volume.
+
+**Scrubbing**: hold the mouse in the scope (the editor's or the full screen
+one) and the picture stops at that moment; move left and right to go back
+and forth through the sound, four seconds to the width of the view, a tenth
+of that with Shift. It reaches as far back as the instance keeps its sound:
+about eleven seconds at 48 kHz. Let go and it is live again. The instances
+summed with this one follow, and so does what it sends to a wall or a
+cluster. A spectrogram scrubbed back shows what it still has of that moment.
+
+**Saving an image**: `S`, in the editor (click in the scope first, so it
+has the keys) or in full screen, also while the mouse is held to scrub,
+saves the picture as a PNG in `Pictures/CircleScope`, drawn again for it at
+5120 pixels across. It is the one frame at full strength, without the
+trails of the afterglow.
+
+**Saving a volume**: `V`, in the same places, saves the field itself (the
+Field mode; not a spectrogram) as a block of 256 voxels a side about the
+centre of the scene: as far as the field reaches, at most two plane units
+each way, and one each way where it has no end. Every voxel has the
+field's colour there and, as its alpha, how solid it is: what is seen of
+the wave there, faded with distance; Density, the camera, focus and stereo
+are of the view, not the field, and are not in it. It is written to
+`Pictures/CircleScope` as an NRRD file (gzipped, with its scale in plane
+units; ParaView, 3D Slicer and Fiji open it) and, in a folder beside it,
+as 256 PNG slices from back to front, the light of each cut on black.
+
+Blender opens no NRRD files. `blender/import_circlescope_volume.py` brings
+one in: run it in Blender's Scripting tab and it asks for the file (and
+adds File > Import > CircleScope volume (.nrrd) for the next one), then
+writes the field as an OpenVDB file beside the NRRD (grids `density` and `color`), imports that and gives it a
+glowing material.
 
 ## CircleScope Wall
 
@@ -331,9 +363,24 @@ Run it in a window next to the DAW, or drag it to a second monitor or TV and
 press `F` for full screen there. Full screen is clean: no bar, captions or
 cursor. It can also run on another computer on the same network.
 
+### Shapes
+
+**Shapes** in the setup bar (or `H`, or `--shapes` on the command line)
+fills the wall with shapes in space with no plugin running: a knot, a
+torus, a sphere, a Moebius band and so on, one per stream (twelve; streams
+13 to 16 start again at the first), each slowly turned by its camera. Try
+`--grid 4x3 --shapes`. A shape is three sounds, one for each axis of space,
+and each sound is a few sine waves, harmonics of one pitch. They go through
+the Axis mode on the XZ, XY and YZ planes and are summed, exactly as three
+tracks in a DAW would be (see Planes), so every shape is a Lissajous figure
+in 3D: a torus is a slow sine round the ring and a fast one round the tube.
+The formulas are in `Source/Shapes.h`, written as sums and products of
+sines, which is the place to add one. While Shapes is on, nothing from the
+network is shown.
+
 Keys: `F` full screen (`Esc` leaves it, so does a double-click), `Tab`/`S`
 setup bar, arrows select a cell, `+`/`-` change its stream, `T` test tone,
-`Q` quit. `--help` lists the command line options (`--grid 3x2`,
+`H` shapes, `Q` quit. `--help` lists the command line options (`--grid 3x2`,
 `--fullscreen`, `--display N`, ...).
 
 A wall does no analysis: the plugin sends the finished drawing, so every
@@ -396,6 +443,7 @@ render to: add `video=HDMI-A-1:1920x1080@60D` to `/boot/firmware/cmdline.txt`.
 - `Source/PluginProcessor.*`, `PluginEditor.*`, `ControlPanel.h`, `FullScreenWindow.h`: the plugin
 - `Source/NetProtocol.h`, `NetSender.h`, `NetReceiver.h`: wire format, the plugin's sender, the receiver of walls and nodes
 - `Source/Wall/WallMain.cpp`: the wall
+- `Source/Shapes.h`: the wall's shapes made of sine waves
 - `Source/Node/NodeMain.cpp`: the cluster node
 - `Source/Control/ControlMain.cpp`: the control center
 

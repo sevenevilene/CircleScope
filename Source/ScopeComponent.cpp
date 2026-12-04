@@ -509,6 +509,48 @@ namespace
         }
     )";
 
+    // The field itself, not a view of it: one flat cut through it, straight
+    // on, a pixel to a point, for saving the field as a block of voxels
+    // (ScopeComponent::saveVolume). A point's colour is what the volume
+    // shader would add there, and its alpha how solid it is there: 1 where
+    // a wave at full scale is fully seen and not faded.
+    const juce::String voxelFragmentShader = juce::String (fieldCommon) + R"(
+        uniform vec3 centre;      // of the block, in the scene
+        uniform float halfSide;   // half its side
+        uniform float depth;      // of this cut, from the centre towards the viewer
+        varying vec2 uv;
+
+        void main()
+        {
+            vec3 p = centre + vec3 ((uv * 2.0 - 1.0) * halfSide, depth);
+            vec3 glow = vec3 (0.0);
+            float thick = 0.0, strong = 0.0;
+
+            if (interfere > 0.5)
+            {
+                vec4 colour;
+                float m = seen (together (p, colour));
+                glow = m * colour.rgb;
+                thick = m * colour.a;
+                strong = m;
+            }
+            else for (int k = 0; k < 8; ++k)
+            {
+                if (k >= count)
+                    break;
+
+                vec3 q = sourceAxes[k] * (p - sourceAt[k]);
+                vec4 colour;
+                float m = seen (field (q, k, colour)) * fadeAt (k, length (q));
+                glow += m * colour.rgb;
+                thick += m * colour.a;
+                strong += m;
+            }
+
+            gl_FragColor = vec4 (clamp (glow / max (strong, 1.0e-5), 0.0, 1.0), clamp (thick, 0.0, 1.0));
+        }
+    )";
+
     constexpr const char* fullScreenVertexShader = R"(
         attribute vec2 position;
         varying vec2 uv;
@@ -604,6 +646,8 @@ namespace
     constexpr float haloGain = 1.5f;
     constexpr int maxBlurRadius = 48;
     constexpr int previewMaxWidth = 640;
+    constexpr int volumeSide = 256;        // of a saved volume, in voxels
+    constexpr int imageLongSide = 5120;    // of a saved image, in pixels (never less than the screen's)
     constexpr float barY = -0.95f;         // correlation bar height in the goniometer
     constexpr float fieldSheet = 40.0f;    // half the side of a plane of a field: it goes on for ever, this is far enough
 
@@ -653,6 +697,14 @@ public:
     // Brings accumTarget, currentTarget and blurTarget up to date.
     // The picture is w x h; pixelW is how many pixels across it is drawn with.
     void render (View, const scope::Camera& camera, int w, int h, int pixelW, float scale, double dtMs);
+
+    // Has a field that fills space, so it can be saved as a volume; and the
+    // block about the scene's centre worth saving of it: half its side.
+    bool hasVolume() const { return frame != nullptr && frame->numSources > 0 && ! frame->spectrum && fieldTexture != 0; }
+    float volumeHalfSide() const;
+
+    // One cut through that field, over the whole of the bound target.
+    void drawVoxels (float halfSide, float depth);
 
     ScopeComponent& owner;
     const scope::CurveFeed& feed;
@@ -877,6 +929,7 @@ void ScopeComponent::newOpenGLContextCreated()
     lineShader = buildShader (context, lineVertexShader, lineFragmentShader);
     fieldShader = buildShader (context, fieldVertexShader, fieldFragmentShader.toRawUTF8());
     volumeShader = buildShader (context, volumeVertexShader, volumeFragmentShader.toRawUTF8());
+    voxelShader = buildShader (context, fullScreenVertexShader, voxelFragmentShader.toRawUTF8());
     blurShader = buildShader (context, fullScreenVertexShader, blurFragmentShader);
     blendShader = buildShader (context, fullScreenVertexShader, blendFragmentShader);
     copyShader = buildShader (context, fullScreenVertexShader, copyFragmentShader);
@@ -885,6 +938,7 @@ void ScopeComponent::newOpenGLContextCreated()
         lineShader.reset();
         fieldShader.reset();
         volumeShader.reset();
+        voxelShader.reset();
         blurShader.reset();
         blendShader.reset();
         copyShader.reset();
@@ -914,6 +968,7 @@ void ScopeComponent::openGLContextClosing()
     lineShader.reset();
     fieldShader.reset();
     volumeShader.reset();
+    voxelShader.reset();
     blurShader.reset();
     blendShader.reset();
     copyShader.reset();
@@ -1371,6 +1426,32 @@ void ScopeComponent::LayerRenderer::drawField (const PanelPlacement& p, const sc
     bindTexture (0, 0);
 }
 
+// A field with no end is saved as far as the picture's square reaches; one
+// that fades out, as far as it goes, up to twice that.
+float ScopeComponent::LayerRenderer::volumeHalfSide() const
+{
+    float bound = 0.5f;
+    for (int k = 0; k < juce::jmin (frame->numSources, scope::maxFieldSources); ++k)
+    {
+        const auto& s = frame->sources[k];
+        if (s.fade <= 0.01f)
+            return 1.0f;
+        bound = juce::jmax (bound, std::sqrt (s.at.x * s.at.x + s.at.y * s.at.y + s.at.z * s.at.z) + 1.0f / s.fade);
+    }
+    return juce::jmin (bound, 2.0f);
+}
+
+void ScopeComponent::LayerRenderer::drawVoxels (float halfSide, float depth)
+{
+    auto& shader = *owner.voxelShader;
+    useSources (shader);
+    shader.setUniform ("centre", 0.0f, 0.0f, 0.0f);
+    shader.setUniform ("halfSide", halfSide);
+    shader.setUniform ("depth", depth);
+    owner.drawFullScreen (shader);
+    bindTexture (0, 0);
+}
+
 // The field of the frame as a volume, over the whole of the bound target.
 void ScopeComponent::LayerRenderer::drawVolume (const PanelPlacement& p, const scope::Camera& camera)
 {
@@ -1427,6 +1508,235 @@ void ScopeComponent::renderOpenGL()
     if (lineShader == nullptr || w <= 0 || h <= 0)
         return;
 
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    const double dt = lastFrameMs > 0.0 ? juce::jlimit (1.0, 100.0, now - lastFrameMs) : 16.0;
+    lastFrameMs = now;
+
+    if (vao != 0)
+        glBindVertexArray (vao);
+
+    drawScene ((GLuint) screenFbo, w, h, scale, dt);
+    saveWantedImage ((GLuint) screenFbo, w, h, scale);
+    saveWantedVolume ((GLuint) screenFbo, w, h);
+
+    for (int unit = 3; unit >= 0; --unit)
+        bindTexture (unit, 0);
+    glEnable (GL_BLEND);
+
+    capturePreview ((GLuint) screenFbo, w, h);
+
+    if (vao != 0)
+        glBindVertexArray (0);
+
+    ++framesInWindow;
+    if (now - fpsWindowStartMs >= 1000.0)
+    {
+        framesPerSecond.store (fpsWindowStartMs > 0.0 ? (float) (framesInWindow * 1000.0 / (now - fpsWindowStartMs)) : 0.0f);
+        fpsWindowStartMs = now;
+        framesInWindow = 0;
+    }
+}
+
+// An image of the picture as it is now, far larger than the screen: the
+// scene is drawn once more, w x h scaled up, into a buffer of its own, and
+// that is written to the file on another thread. It has layers of its own
+// too, so the afterglow on the screen carries on undisturbed, and they
+// start empty: the image is of this one frame at full strength, which is
+// what a picture standing still (scrubbed) has become on the screen.
+void ScopeComponent::saveWantedImage (GLuint screenFbo, int w, int h, float scale)
+{
+    juce::File file;
+    {
+        const juce::SpinLock::ScopedLockType lock (imageLock);
+        std::swap (file, imageWanted);
+    }
+    if (file == juce::File())
+        return;
+
+    GLint largest = 4096;
+    glGetIntegerv (GL_MAX_TEXTURE_SIZE, &largest);
+    const float factor = juce::jmax (1.0f, (float) juce::jmin (imageLongSide, (int) largest) / (float) juce::jmax (w, h));
+    const int imageW = juce::roundToInt ((float) w * factor), imageH = juce::roundToInt ((float) h * factor);
+
+    RenderTarget target;
+    target.ensure (imageW, imageH, false);
+    target.bind();
+    glClearColor (backgroundColour.getFloatRed(), backgroundColour.getFloatGreen(), backgroundColour.getFloatBlue(), 1.0f);
+    glClear (GL_COLOR_BUFFER_BIT);
+
+    std::vector<std::unique_ptr<LayerRenderer>> shown;
+    std::swap (layers, shown);
+    drawScene (target.fbo, imageW, imageH, scale * factor, 1.0e9);
+    layers.clear();
+    std::swap (layers, shown);
+
+    auto pixels = std::make_shared<std::vector<juce::uint8>> ((size_t) imageW * (size_t) imageH * 4);
+    glBindFramebuffer (GL_READ_FRAMEBUFFER, target.fbo);
+    glPixelStorei (GL_PACK_ALIGNMENT, 1);
+    glReadPixels (0, 0, imageW, imageH, GL_RGBA, GL_UNSIGNED_BYTE, pixels->data());
+    const bool drawn = glGetError() == GL_NO_ERROR;
+    target.release();
+
+    // The canvases are that size now: let go of them, the next frame makes its own.
+    for (auto& c : canvas)
+        c.release();
+    glBindFramebuffer (GL_FRAMEBUFFER, screenFbo);
+    glViewport (0, 0, w, h);
+
+    juce::Component::SafePointer<ScopeComponent> safeThis (this);
+    juce::Thread::launch ([safeThis, file, pixels, imageW, imageH, drawn]
+    {
+        bool saved = false;
+        if (drawn && file.getParentDirectory().createDirectory().wasOk())
+        {
+            // Not the platform's own kind of image, which may keep an alpha to go with RGB.
+            juce::Image image (juce::Image::RGB, imageW, imageH, false, juce::SoftwareImageType());
+            {
+                juce::Image::BitmapData out (image, juce::Image::BitmapData::writeOnly);
+                for (int y = 0; y < imageH; ++y)
+                {
+                    const auto* src = pixels->data() + (size_t) (imageH - 1 - y) * (size_t) imageW * 4;   // GL rows run bottom-up
+                    auto* dest = out.getLinePointer (y);
+                    for (int x = 0; x < imageW; ++x, src += 4, dest += out.pixelStride)
+                        ((juce::PixelRGB*) dest)->setARGB (255, src[0], src[1], src[2]);
+                }
+            }
+
+            file.deleteFile();
+            if (auto stream = file.createOutputStream())
+                saved = juce::PNGImageFormat().writeImageToStream (image, *stream);
+        }
+
+        juce::MessageManager::callAsync ([safeThis, file, saved]
+        {
+            if (safeThis != nullptr && safeThis->onImageSaved)
+                safeThis->onImageSaved (file, saved);
+        });
+    });
+}
+
+juce::File ScopeComponent::newImageFile (const juce::String& extension)
+{
+    return juce::File::getSpecialLocation (juce::File::userPicturesDirectory)
+               .getChildFile ("CircleScope")
+               .getNonexistentChildFile ("CircleScope " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H.%M.%S"), extension, false);
+}
+
+void ScopeComponent::saveImage (const juce::File& file)
+{
+    const juce::SpinLock::ScopedLockType lock (imageLock);
+    imageWanted = file;
+}
+
+void ScopeComponent::saveVolume (const juce::File& file)
+{
+    const juce::SpinLock::ScopedLockType lock (imageLock);
+    volumeWanted = file;
+}
+
+// The field on the screen as a block of voxels: the lowest layer that has
+// one, cut volumeSide times from the back to the front, each cut read back.
+// The files are written on another thread: the NRRD, which is a few lines
+// of text saying what the numbers are and then the numbers, gzipped; and
+// beside it a folder with every cut as a PNG, its light on black.
+void ScopeComponent::saveWantedVolume (GLuint screenFbo, int w, int h)
+{
+    juce::File file;
+    {
+        const juce::SpinLock::ScopedLockType lock (imageLock);
+        std::swap (file, volumeWanted);
+    }
+    if (file == juce::File())
+        return;
+
+    constexpr int n = volumeSide;
+    const auto found = std::find_if (layers.begin(), layers.end(), [] (const auto& layer) { return layer->hasVolume(); });
+    const bool there = voxelShader != nullptr && found != layers.end();
+    const float halfSide = there ? (*found)->volumeHalfSide() : 1.0f;
+    const float step = 2.0f * halfSide / (float) n;
+    auto voxels = std::make_shared<std::vector<juce::uint8>> (there ? (size_t) n * n * n * 4 : (size_t) 0);
+
+    if (there)
+    {
+        RenderTarget target;
+        target.ensure (n, n, false);
+        glDisable (GL_BLEND);
+        glPixelStorei (GL_PACK_ALIGNMENT, 1);
+        for (int z = 0; z < n; ++z)
+        {
+            target.bind();
+            (*found)->drawVoxels (halfSide, -halfSide + ((float) z + 0.5f) * step);
+            glReadPixels (0, 0, n, n, GL_RGBA, GL_UNSIGNED_BYTE, voxels->data() + (size_t) z * n * n * 4);
+        }
+        target.release();
+        glEnable (GL_BLEND);
+        glBindFramebuffer (GL_FRAMEBUFFER, screenFbo);
+        glViewport (0, 0, w, h);
+    }
+
+    juce::Component::SafePointer<ScopeComponent> safeThis (this);
+    juce::Thread::launch ([safeThis, file, voxels, halfSide, step]
+    {
+        const auto slices = file.getSiblingFile (file.getFileNameWithoutExtension() + " slices");
+        bool saved = ! voxels->empty() && file.getParentDirectory().createDirectory().wasOk() && slices.createDirectory().wasOk();
+
+        if (saved)
+        {
+            // x to the right, y up, z towards the viewer, in plane units.
+            const float first = -halfSide + 0.5f * step;
+            juce::String header;
+            header << "NRRD0004\n# CircleScope field: colour and how solid, per voxel\n"
+                   << "type: uint8\ndimension: 4\nsizes: 4 " << n << " " << n << " " << n << "\n"
+                   << "kinds: RGBA-color domain domain domain\nencoding: gzip\nspace dimension: 3\n"
+                   << "space directions: none (" << step << ",0,0) (0," << step << ",0) (0,0," << step << ")\n"
+                   << "space origin: (" << first << "," << first << "," << first << ")\n\n";
+
+            file.deleteFile();
+            if (auto stream = file.createOutputStream())
+            {
+                stream->write (header.toRawUTF8(), header.getNumBytesAsUTF8());
+                juce::GZIPCompressorOutputStream zip (*stream, 6, juce::GZIPCompressorOutputStream::windowBitsGZIP);
+                saved = zip.write (voxels->data(), voxels->size());
+            }
+            else
+            {
+                saved = false;
+            }
+        }
+
+        for (int z = 0; z < n && saved; ++z)
+        {
+            juce::Image image (juce::Image::RGB, n, n, false, juce::SoftwareImageType());
+            {
+                juce::Image::BitmapData out (image, juce::Image::BitmapData::writeOnly);
+                for (int y = 0; y < n; ++y)
+                {
+                    const auto* src = voxels->data() + ((size_t) z * n + (size_t) (n - 1 - y)) * n * 4;   // GL rows run bottom-up
+                    auto* dest = out.getLinePointer (y);
+                    for (int x = 0; x < n; ++x, src += 4, dest += out.pixelStride)
+                        ((juce::PixelRGB*) dest)->setARGB (255, (juce::uint8) (src[0] * src[3] / 255), (juce::uint8) (src[1] * src[3] / 255), (juce::uint8) (src[2] * src[3] / 255));
+                }
+            }
+
+            if (auto stream = slices.getChildFile ("slice " + juce::String (z).paddedLeft ('0', 3) + ".png").createOutputStream())
+                saved = juce::PNGImageFormat().writeImageToStream (image, *stream);
+            else
+                saved = false;
+        }
+
+        juce::MessageManager::callAsync ([safeThis, file, saved]
+        {
+            if (safeThis != nullptr && safeThis->onImageSaved)
+                safeThis->onImageSaved (file, saved);
+        });
+    });
+}
+
+// Draws the scene, w x h pixels, into a framebuffer that has been cleared.
+// scale is how many pixels a logical one is; dt how long ago the last frame
+// was, in milliseconds, for the afterglow.
+void ScopeComponent::drawScene (GLuint screenFbo, int w, int h, float scale, double dt)
+{
     // What to draw this frame, bottom layer first.
     LayerList list;
     int count = 0;
@@ -1441,12 +1751,6 @@ void ScopeComponent::renderOpenGL()
     for (auto& layer : layers)
         layer->seen = false;
 
-    const double now = juce::Time::getMillisecondCounterHiRes();
-    const double dt = lastFrameMs > 0.0 ? juce::jlimit (1.0, 100.0, now - lastFrameMs) : 16.0;
-    lastFrameMs = now;
-
-    if (vao != 0)
-        glBindVertexArray (vao);
     glEnable (GL_BLEND);
 
     // One camera for the whole scene, so turning it turns the drawing as a
@@ -1607,7 +1911,7 @@ void ScopeComponent::renderOpenGL()
             top = 1 - top;
         }
 
-        glBindFramebuffer (GL_FRAMEBUFFER, (GLuint) screenFbo);
+        glBindFramebuffer (GL_FRAMEBUFFER, screenFbo);
         glViewport (see.left, 0, see.pixelW, h);
         // The whole picture as its negative, if any layer asks for it.
         for (int i = 0; i < count; ++i)
@@ -1632,23 +1936,6 @@ void ScopeComponent::renderOpenGL()
     eyeX = 0.0f;
     squeeze = 1.0f;
     layers.erase (std::remove_if (layers.begin(), layers.end(), [] (const auto& layer) { return ! layer->seen; }), layers.end());
-
-    for (int unit = 3; unit >= 0; --unit)
-        bindTexture (unit, 0);
-    glEnable (GL_BLEND);
-
-    capturePreview ((GLuint) screenFbo, w, h);
-
-    if (vao != 0)
-        glBindVertexArray (0);
-
-    ++framesInWindow;
-    if (now - fpsWindowStartMs >= 1000.0)
-    {
-        framesPerSecond.store (fpsWindowStartMs > 0.0 ? (float) (framesInWindow * 1000.0 / (now - fpsWindowStartMs)) : 0.0f);
-        fpsWindowStartMs = now;
-        framesInWindow = 0;
-    }
 }
 
 // Shrinks the finished frame by repeated halving (each step a clean 2x2

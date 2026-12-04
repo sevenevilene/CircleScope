@@ -198,6 +198,10 @@ void CurveAnalyser::updateCorrelation (const Range& r)
 // latest moment all of them have reached. Failing that (no host clock, or
 // one of them is too far behind), each gets its newest, which is right to
 // within the few milliseconds their packets arrive apart.
+//
+// While the instance is scrubbed (ScopeSource::scrubTo), all of that is of
+// the moment scrubbed to in place of the newest: every signal's samples are
+// from as long before its newest as that moment is before the instance's.
 void CurveAnalyser::readSamples()
 {
     constexpr juce::int64 furthestBack = (juce::int64) ScopeSource::ringSize - blockSize - 4096;
@@ -218,6 +222,11 @@ void CurveAnalyser::readSamples()
         common = juce::jmin (common, written[k] + offset[k]);
     }
 
+    const auto scrubTo = (juce::int64) signals[0]->source.scrubTo.load();
+    scrubbed = scrubTo >= 0;
+    const auto lag = scrubbed ? juce::jlimit ((juce::int64) 0, furthestBack, written[0] - scrubTo) : (juce::int64) 0;
+    common -= lag;
+
     for (size_t k = 0; k < count && locked; ++k)
         locked = written[k] + offset[k] - common <= furthestBack;
 
@@ -229,6 +238,11 @@ void CurveAnalyser::readSamples()
             if (locked)
             {
                 sig.blockStart[ch] = (size_t) (common - offset[k]) - (size_t) blockSize;
+                sig.source.rings[ch].read (sig.blockStart[ch], sig.block[ch].data(), blockSize);
+            }
+            else if (scrubbed)
+            {
+                sig.blockStart[ch] = (size_t) (written[k] - lag) - (size_t) blockSize;
                 sig.source.rings[ch].read (sig.blockStart[ch], sig.block[ch].data(), blockSize);
             }
             else
@@ -511,7 +525,8 @@ void CurveAnalyser::addField (scope::Frame& frame, const Range& r)
 // ring, and each frame the columns the new sound has completed are added:
 // a column is the loudest of a few short spectra spread over it, so that
 // nothing in it is missed however long it is. Sound that came and went
-// while no frames were asked for is left black.
+// while no frames were asked for is left black. Scrubbed back, nothing is
+// added: the picture is what is kept of it, as it was at that moment.
 void CurveAnalyser::addSpectrogram (scope::Frame& frame)
 {
     constexpr int size = scope::spectrumSize, fftSize = 1 << spectrumOrder;
@@ -552,7 +567,9 @@ void CurveAnalyser::addSpectrogram (scope::Frame& frame)
         const auto newest = (juce::int64) std::floor (place);
         out.level[0] = (float) (place - (double) newest);
 
-        if (fresh || sig.spectrumNext > newest + 1 || newest - sig.spectrumNext >= size)
+        const bool back = scrubbed && ! fresh && newest + 1 < sig.spectrumNext;
+
+        if (! back && (fresh || sig.spectrumNext > newest + 1 || newest - sig.spectrumNext >= size))
         {
             std::fill (sig.spectrum.begin(), sig.spectrum.end(), 0.0f);
             sig.spectrumNext = newest - size + 1;
@@ -561,7 +578,7 @@ void CurveAnalyser::addSpectrogram (scope::Frame& frame)
         auto columnOf = [&sig] (juce::int64 c) { return sig.spectrum.data() + (size_t) (((c % size) + size) % size) * (size_t) size; };
         const int spectra = juce::jlimit (1, 8, (int) std::ceil (hop / (double) (fftSize / 2)));
 
-        for (auto c = sig.spectrumNext; c <= newest; ++c)
+        for (auto c = sig.spectrumNext; c <= newest && ! back; ++c)
         {
             auto* column = columnOf (c);
             std::fill_n (column, size, 0.0f);
@@ -581,14 +598,18 @@ void CurveAnalyser::addSpectrogram (scope::Frame& frame)
                 first = false;
             }
         }
-        sig.spectrumNext = newest + 1;
+        if (! back)
+            sig.spectrumNext = newest + 1;
 
+        // The columns kept are the last ones made: scrubbed back, the
+        // oldest of the picture have been written over since.
         out.samples.resize ((size_t) (size * size));
         for (int age = 0; age < size; ++age)
         {
+            const bool kept = newest - age >= sig.spectrumNext - size;
             const auto* column = columnOf (newest - age);
             for (int row = 0; row < size; ++row)
-                out.samples[(size_t) (row * size + age)] = column[row];
+                out.samples[(size_t) (row * size + age)] = kept ? column[row] : 0.0f;
         }
     }
 }
@@ -702,6 +723,9 @@ void CurveAnalyser::addToSpectrum (const Signal& sig, int from, float* column, i
 float CurveAnalyser::updateGain (Signal& sig, Curve curve, const Range& r)
 {
     constexpr float k = 0.70710678f;
+    if (const float fixed = sig.source.fixedGain.load(); fixed > 0.0f)
+        return sig.gain[curve] = fixed;
+
     float peak = 0.0f;
 
     if (curve == goniometerCurve)

@@ -11,6 +11,35 @@ CircleScopeEditor::CircleScopeEditor (CircleScopeProcessor& p)
     scope.addAndMakeVisible (cameraPad);
     cameraPad.setStereoSettings (&p.stereoMode, &p.stereoDepth, &p.stereoRate);
     addAndMakeVisible (controls);
+
+    for (auto* label : { &scrubLabel, &savedLabel })
+    {
+        scope.addChildComponent (*label);
+        label->setInterceptsMouseClicks (false, false);
+        label->setJustificationType (juce::Justification::centred);
+        label->setFont (juce::FontOptions (14.0f));
+        label->setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.8f));
+        label->setColour (juce::Label::backgroundColourId, juce::Colours::black.withAlpha (0.5f));
+    }
+
+    // S saves the picture as a large image, V the field as a volume: the scope takes the keys once
+    // it has been clicked in, also while the mouse is held to scrub.
+    scope.setWantsKeyboardFocus (true);
+    scope.onImageSaved = [this] (const juce::File& file, bool saved)
+    {
+        const bool volume = file.hasFileExtension ("nrrd");
+        savedLabel.setText (saved ? "Saved " + file.getFileName() + " in Pictures/CircleScope"
+                                  : volume ? "No volume saved: that takes a field (not a spectrogram)" : "Could not save the image",
+                            juce::dontSendNotification);
+        savedLabel.setVisible (true);
+        savedShownMs = juce::Time::getMillisecondCounterHiRes();
+    };
+    scrubber.onChange = [this] (std::optional<double> seconds)
+    {
+        scrubLabel.setVisible (seconds.has_value());
+        if (seconds.has_value())
+            scrubLabel.setText ((*seconds > 0.0005 ? "+" : "") + juce::String (*seconds, 3) + " s", juce::dontSendNotification);
+    };
     controls.onHeightChanged = [this] { resized(); };
 
     fullScreenButton.setTooltip ("Full screen (or double-click the scope). Esc or F exits.");
@@ -34,6 +63,22 @@ void CircleScopeEditor::timerCallback()
     if (fullScreen != nullptr)
         fullScreen->showStereo();
     scope.setVisible (FullScreenWindow::numShowing.load() == 0);
+
+    if (savedLabel.isVisible() && juce::Time::getMillisecondCounterHiRes() - savedShownMs > 4000.0)
+        savedLabel.setVisible (false);
+}
+
+bool CircleScopeEditor::keyPressed (const juce::KeyPress& key)
+{
+    const auto letter = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    if (key.getModifiers().isCommandDown() || (letter != 's' && letter != 'v'))
+        return false;
+
+    if (letter == 's')
+        scope.saveImage (ScopeComponent::newImageFile());
+    else
+        scope.saveVolume (ScopeComponent::newImageFile (".nrrd"));
+    return true;
 }
 
 CircleScopeEditor::~CircleScopeEditor()
@@ -77,4 +122,6 @@ void CircleScopeEditor::resized()
     controls.setBounds (area.removeFromBottom (controls.getPreferredHeight()));
     scope.setBounds (area);
     cameraPad.setTopLeftPosition (8, scope.getHeight() - CameraPad::height - 8);
+    scrubLabel.setBounds ((scope.getWidth() - 90) / 2, 10, 90, 22);
+    savedLabel.setBounds ((scope.getWidth() - 520) / 2, 38, 520, 22);
 }

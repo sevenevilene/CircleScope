@@ -4,6 +4,7 @@
 #include "ScopeComponent.h"
 #include "ControlPanel.h"
 #include "CameraPad.h"
+#include "Scrubber.h"
 #include "FullScreenWindow.h"
 
 class CircleScopeEditor : public juce::AudioProcessorEditor,
@@ -15,6 +16,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
 
 private:
     void toggleFullScreen();
@@ -22,6 +24,10 @@ private:
 
     CircleScopeProcessor& scopeProcessor;
     ScopeComponent scope;
+    Scrubber scrubber { scope, scopeProcessor.source };   // hold the mouse in the scope and move it
+    juce::Label savedLabel;                         // where an image went, for a moment
+    double savedShownMs = 0.0;
+    juce::Label scrubLabel;                         // how far it has been scrubbed, at the scope's top
     CameraPad cameraPad;                            // in the scope's lower left corner
     juce::TextButton fullScreenButton { "Full screen" };
     ControlPanel controls;

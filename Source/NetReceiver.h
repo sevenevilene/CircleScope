@@ -6,6 +6,7 @@
 #include <bitset>
 #include "NetProtocol.h"
 #include "CurveAnalyser.h"
+#include "Shapes.h"
 
 // Receiving side of the network link, shared by the cluster node and the
 // wall. Every plugin instance heard on the network gets a slot of its own,
@@ -69,6 +70,12 @@ public:
             return 1;
         }
 
+        if (const auto* bank = shapeBank.load(); bank != nullptr && shapes.load())
+        {
+            list[0] = { &bank->getFeed (stream), 1u << (stream - 1) };
+            return 1;
+        }
+
         struct Found { const Slot* slot; float order; };
         Found found[maxLayers];
         int count = 0;
@@ -100,6 +107,22 @@ public:
     int getLostPackets (int stream) const { return lostPackets[stream].load(); }
 
     std::atomic<bool> testTone { false };   // replaces everything from the network with the test signal
+
+    // The shapes (Shapes.h) in place of everything from the network: every
+    // stream shows one, drawn here from its sine waves. They are made the
+    // first time they are wanted and then stay. Message thread.
+    void setShapes (bool shouldShow)
+    {
+        if (shouldShow && ownedShapes == nullptr)
+        {
+            ownedShapes = std::make_unique<ShapeBank>();
+            shapeBank.store (ownedShapes.get());
+        }
+        shapes.store (shouldShow);
+    }
+
+    bool getShapes() const { return shapes.load(); }
+    juce::String getShapeName (int stream) const { return ownedShapes != nullptr ? ownedShapes->getName (stream) : ""; }
 
 private:
     static constexpr juce::uint32 allStreams = (1u << net::maxStreams) - 1;
@@ -140,7 +163,27 @@ private:
     {
         std::vector<char> packet (2048);
         float left[512], right[512];
-        double testClockMs = 0.0;
+        double testClockMs = 0.0, shapesClockMs = 0.0, shapesSeconds = 0.0;
+        constexpr double rate = 48000.0;
+
+        // As many samples as real time has advanced on a clock since it
+        // was last asked; none, and the clock stopped, while it is off.
+        auto samplesDue = [] (double& clockMs, bool on)
+        {
+            if (! on)
+            {
+                clockMs = 0.0;
+                return 0;
+            }
+
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            if (clockMs <= 0.0 || now - clockMs > 500.0)
+                clockMs = now - 5.0;
+
+            const int due = (int) ((now - clockMs) * rate / 1000.0);
+            clockMs += due * 1000.0 / rate;
+            return due;
+        };
 
         while (! threadShouldExit())
         {
@@ -163,21 +206,7 @@ private:
                 if (slot.streamMask.load() != 0 && nowMs - slot.lastHeardMs > silentAfterMs)
                     slot.streamMask.store (0);
 
-            if (! testTone.load())
-            {
-                testClockMs = 0.0;
-                continue;
-            }
-
-            // Generate as many samples as real time has advanced.
-            constexpr double rate = 48000.0;
-            const double now = juce::Time::getMillisecondCounterHiRes();
-            if (testClockMs <= 0.0 || now - testClockMs > 500.0)
-                testClockMs = now - 5.0;
-
-            int due = (int) ((now - testClockMs) * rate / 1000.0);
-            testClockMs += due * 1000.0 / rate;
-            while (due > 0)
+            for (int due = samplesDue (testClockMs, testTone.load()); due > 0;)
             {
                 const int n = juce::jmin (512, due);
                 test.tone.render (left, right, n, rate);
@@ -185,6 +214,18 @@ private:
                 test.source.rings[0].push (left, n);
                 test.source.rings[1].push (right, n);
                 due -= n;
+            }
+
+            if (auto* bank = shapeBank.load())
+            {
+                for (int due = samplesDue (shapesClockMs, shapes.load()); due > 0;)
+                {
+                    const int n = juce::jmin (ShapeBank::blockLength, due);
+                    bank->render (n, rate);
+                    shapesSeconds += n / rate;
+                    due -= n;
+                }
+                bank->turn (shapesSeconds);
             }
         }
     }
@@ -451,6 +492,9 @@ private:
     int audioPort = 0;
     std::array<Slot, maxLayers> slots;
     Test test;
+    std::unique_ptr<ShapeBank> ownedShapes;
+    std::atomic<ShapeBank*> shapeBank { nullptr };
+    std::atomic<bool> shapes { false };
     std::atomic<juce::uint32> lastPacketMs[net::maxStreams + 1];
     std::atomic<int> lostPackets[net::maxStreams + 1];
 };

@@ -2,6 +2,7 @@
 
 #include "ScopeComponent.h"
 #include "PluginProcessor.h"
+#include "Scrubber.h"
 
 // Borderless top-level window that fills one display with its own scope and
 // nothing else: no controls, no buttons, no labels, no cursor. It uses kiosk
@@ -11,10 +12,14 @@
 // above ordinary ones, so this window sits a level above those (that of a
 // pop-up menu), or the editor would stay in view on top of it.
 //
+// Holding the mouse and moving it left and right scrubs (Scrubber.h).
+//
 // Keys:
 //   Esc / F   exit (so does a double-click)
 //   M         mode            L   layout          C   colour
 //   G         guides on/off   T   test tone       E   stereo: the eyes
+//   S         save the picture as a large image (ScopeComponent::saveImage)
+//   V         save the field as a volume (ScopeComponent::saveVolume)
 // Everything else is driven from the editor, host automation or MIDI.
 class FullScreenWindow : public juce::Component
 {
@@ -74,6 +79,8 @@ public:
             case 'c': processor.cycleParameter (scope::pColour); return true;
             case 'g': processor.cycleParameter (scope::pGuides); return true;
             case 't': processor.cycleParameter (scope::pTest); return true;
+            case 's': scope.saveImage (ScopeComponent::newImageFile()); return true;
+            case 'v': scope.saveVolume (ScopeComponent::newImageFile (".nrrd")); return true;
             case 'e': processor.stereoMode.store ((processor.stereoMode.load() + 1) % scope::numStereoModes); showStereo(); return true;
             default:  return false;
         }
@@ -92,6 +99,7 @@ private:
 
     CircleScopeProcessor& processor;
     ScopeComponent scope;
+    Scrubber scrubber { scope, processor.source };   // hold the mouse and move it: back and forth in the sound
     std::function<void()> exitCallback;
     bool exiting = false;
 

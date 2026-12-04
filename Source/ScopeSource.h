@@ -46,8 +46,12 @@ struct ScopeParamSet
 // scope draws.
 struct ScopeSource : ScopeParamSet
 {
-    // 2^17 samples: ~0.68 s at 192 kHz, more than an analyser ever reads.
-    static constexpr size_t ringSize = 1u << 17;
+    // 2^19 samples: ~11 s at 48 kHz, ~2.7 s at 192 kHz. An analyser reads
+    // far less at a time; the rest is what can be scrubbed back through.
+    static constexpr size_t ringSize = 1u << 19;
+
+    // How far back from the newest sample scrubbing can go.
+    static constexpr int64_t scrubReach = (int64_t) ringSize - (1 << 15);
 
     ScopeRingBuffer rings[2] { ScopeRingBuffer (ringSize), ScopeRingBuffer (ringSize) };
     std::atomic<double> sampleRate { 48000.0 };
@@ -55,12 +59,21 @@ struct ScopeSource : ScopeParamSet
     // The audio is mono (both rings hold the same): draw one picture, not two.
     std::atomic<bool> mono { false };
 
+    // Above 0: what the samples are multiplied by to make the picture, in
+    // place of the auto-gain. For sounds made to be drawn (Shapes.h), which
+    // are to keep their size next to each other.
+    std::atomic<float> fixedGain { 0.0f };
+
     // A clock shared with the other instances in the same host, so their
     // samples can be lined up: the sample at ring position p is at
     // p + clockOffset on the clock. The domain says which clock (see
     // scope::Clock); positions only compare within one domain.
     std::atomic<int64_t> clockOffset { 0 };
     std::atomic<int> clockDomain { 0 };
+
+    // Scrubbing (Scrubber.h): the position on the rings to show the sound
+    // up to, in place of the newest. Negative: the newest, as usual.
+    std::atomic<int64_t> scrubTo { -1 };
 
     // The curve of the Field EQ (see ScopeParams.h). It starts as low
     // pitches at the centre, rising evenly to high ones further out.

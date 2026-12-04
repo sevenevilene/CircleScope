@@ -14,6 +14,7 @@
 //        arrows   select a cell          + / -  change its stream
 //        V        the side the selected cell shows its scene from
 //        T        test tone              Q      quit
+//        H        shapes: every cell a shape in space made of sine waves (Shapes.h)
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_opengl/juce_opengl.h>
@@ -176,10 +177,12 @@ public:
             actions.configChanged();
         };
         testButton.onClick = [this] { receiver.testTone.store (testButton.getToggleState()); };
+        shapesButton.onClick = [this] { receiver.setShapes (shapesButton.getToggleState()); };
+        shapesButton.setTooltip ("Every cell shows a shape in space, drawn from three sounds of sine waves");
         fullScreenButton.onClick = [this] { actions.toggleFullScreen(); };
 
         for (juce::Component* c : std::initializer_list<juce::Component*> { &colsLabel, &colsBox, &rowsLabel, &rowsBox, &cellLabel,
-                                                                            &streamBox, &viewBox, &stereoBox, &depthBox, &rateBox, &testButton, &fullScreenButton, &hint })
+                                                                            &streamBox, &viewBox, &stereoBox, &depthBox, &rateBox, &testButton, &shapesButton, &fullScreenButton, &hint })
         {
             c->setWantsKeyboardFocus (false);   // the keys stay with the window
             bar.addAndMakeVisible (c);
@@ -232,7 +235,8 @@ public:
             if (stream > 0)
             {
                 const int layers = receiver.getNumLayers (stream);
-                status = receiver.testTone.load() ? "test tone" : layers > 1 ? juce::String (layers) + " layers"
+                status = receiver.testTone.load() ? "test tone" : receiver.getShapes() ? receiver.getShapeName (stream)
+                                                                : layers > 1 ? juce::String (layers) + " layers"
                                                                 : layers == 1 ? "live" : "no signal";
                 if (layers > 0)
                     statusColour = juce::Colour (0xff97c459);
@@ -271,6 +275,7 @@ public:
             place (rateBox, 76);
             row.removeFromLeft (12);
             place (testButton, 96);
+            place (shapesButton, 76);
             place (fullScreenButton, 130);
             hint.setBounds (row);
         }
@@ -315,6 +320,7 @@ public:
             case 'q': actions.quit(); return true;
             case 's': setSetupVisible (! setupVisible); return true;
             case 't': receiver.testTone.store (! receiver.testTone.load()); return true;
+            case 'h': receiver.setShapes (! receiver.getShapes()); return true;
             case 'v': if (setupVisible) setCellView (selected, (config.views[(size_t) selected] + 1) % scope::numPerspectives); return true;
             case 'e': if (setupVisible) setCellStereo (selected, (config.stereos[(size_t) selected] + 1) % scope::numStereoModes); return true;
             case '+':
@@ -561,6 +567,7 @@ private:
                 slowest = slowest > 0.0f ? juce::jmin (slowest, cell.scope->getFramesPerSecond()) : cell.scope->getFramesPerSecond();
 
         testButton.setToggleState (receiver.testTone.load(), juce::dontSendNotification);
+        shapesButton.setToggleState (receiver.getShapes(), juce::dontSendNotification);
         hint.setText (juce::String (juce::roundToInt (slowest)) + " fps    Tab hides this bar, F full screen", juce::dontSendNotification);
         repaint (gridArea);   // the captions' signal status
     }
@@ -581,7 +588,7 @@ private:
     juce::Component bar;
     juce::Label colsLabel, rowsLabel, cellLabel, hint;
     juce::ComboBox colsBox, rowsBox, streamBox, viewBox, stereoBox, depthBox, rateBox;
-    juce::ToggleButton testButton { "Test tone" };
+    juce::ToggleButton testButton { "Test tone" }, shapesButton { "Shapes" };
     juce::TextButton fullScreenButton;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WallWindow)
@@ -612,7 +619,8 @@ public:
                          "  --name NAME      name announced on the network (default: host name)\n"
                          "  --config FILE    where the settings are kept\n"
                          "  --test           start with the local test tone on\n"
-                         "Keys: F full screen, Esc leave it, Tab/S setup bar, arrows select a cell, +/- its stream, V its view, E its eye (stereo), T test tone, Q quit\n";
+                         "  --shapes         start with the shapes on: a shape in space made of sine waves in every cell\n"
+                         "Keys: F full screen, Esc leave it, Tab/S setup bar, arrows select a cell, +/- its stream, V its view, E its eye (stereo), T test tone, H shapes, Q quit\n";
             quit();
             return;
         }
@@ -632,6 +640,7 @@ public:
         if (args.contains ("--windowed"))   config.fullScreen = false;
         displayNumber = option ("--display").getIntValue();
         receiver.testTone.store (args.contains ("--test"));
+        receiver.setShapes (args.contains ("--shapes"));
 
         if (! receiver.start())
             juce::Logger::writeToLog ("CircleScope Wall: no free UDP port for audio from " + juce::String (net::audioPortBase));
