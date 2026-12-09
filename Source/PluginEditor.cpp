@@ -28,13 +28,7 @@ CircleScopeEditor::CircleScopeEditor (CircleScopeProcessor& p)
     // R, F and the arrows record, freeze and step (Scrubber.h): the scope
     // takes the keys once it has been clicked in.
     scope.setWantsKeyboardFocus (true);
-    scope.onImageSaved = [this] (const juce::File& file, bool saved)
-    {
-        const bool volume = file.hasFileExtension ("nrrd"), slices = file.getFileName().endsWith (" slices");
-        showMessage (saved ? "Saved " + file.getFileName() + " in Pictures/CircleScope"
-                           : volume ? "No volume saved: that takes a field (not a spectrogram)"
-                           : slices ? "No slices saved: that takes a field in space with Slices turned up" : "Could not save the image");
-    };
+    scope.onImageSaved = [this] (const juce::File& file, bool saved) { showMessage (savedMessage (file, saved)); };
     scrubber.onChange = [this] { showScrubState(); };
     scope.setFineWhen ([this] { const auto& s = scopeProcessor.source; return s.frozen.load() || s.held.load() > 0; });   // standing still, it has the time
     controls.onHeightChanged = [this] { resized(); };
@@ -109,26 +103,28 @@ void CircleScopeEditor::showMessage (const juce::String& text)
     savedShownMs = juce::Time::getMillisecondCounterHiRes();
 }
 
-// The sound and settings are taken now, on the message thread, so they are
-// of the moment shown; the file is written on another thread.
+juce::String CircleScopeEditor::savedMessage (const juce::File& file, bool saved, int parts)
+{
+    if (saved)
+        return "Saved " + file.getFileName() + (parts > 1 ? ", with " + juce::String (parts - 1) + " summed" : juce::String())
+               + " in " + file.getParentDirectory().getFileName();
+    if (file.hasFileExtension ("nrrd"))
+        return "No volume saved: that takes a field (not a spectrogram)";
+    if (file.getFileName().endsWith (" slices"))
+        return "No slices saved: that takes a field in space with Slices turned up";
+    return file.hasFileExtension (recipe::extension) ? "Could not save the recipe" : "Could not save the image";
+}
+
 void CircleScopeEditor::saveRecipe (juce::File file)
 {
     if (file == juce::File())
         file = ScopeComponent::newImageFile (recipe::extension);
 
-    auto made = std::make_shared<recipe::Recipe> (recipe::capture (scopeProcessor));
     juce::Component::SafePointer<CircleScopeEditor> safeThis (this);
-    juce::Thread::launch ([safeThis, made, file]
+    recipe::save (scopeProcessor, file, [safeThis, file] (bool saved, int parts)
     {
-        const bool saved = recipe::write (*made, file);
-        const auto parts = made->parts.size();
-        juce::MessageManager::callAsync ([safeThis, saved, file, parts]
-        {
-            if (safeThis != nullptr)
-                safeThis->showMessage (! saved ? "Could not save the recipe"
-                                               : "Saved " + file.getFileName() + (parts > 1 ? ", with " + juce::String ((int) parts - 1) + " summed" : juce::String())
-                                                     + " in " + file.getParentDirectory().getFileName());
-        });
+        if (safeThis != nullptr)
+            safeThis->showMessage (savedMessage (file, saved, parts));
     });
 }
 

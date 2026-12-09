@@ -166,6 +166,17 @@ bool write (const Recipe& recipe, const juce::File& file)
     return temp.overwriteTargetFileWithTemporary();
 }
 
+void save (CircleScopeProcessor& processor, const juce::File& file, std::function<void (bool, int)> done)
+{
+    auto made = std::make_shared<Recipe> (capture (processor));
+    juce::Thread::launch ([made, file, done = std::move (done)]
+    {
+        const bool saved = write (*made, file);
+        const int parts = (int) made->parts.size();
+        juce::MessageManager::callAsync ([done, saved, parts] { if (done) done (saved, parts); });
+    });
+}
+
 std::optional<Recipe> read (const juce::File& file, juce::String& error)
 {
     juce::ZipFile zip (file);

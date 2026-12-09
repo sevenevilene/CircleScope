@@ -56,6 +56,11 @@ namespace recipe
     Recipe capture (CircleScopeProcessor&);
 
     bool write (const Recipe&, const juce::File&);
+
+    // capture now, on the message thread, so it is of the moment shown;
+    // write on another thread. done hears on the message thread whether it
+    // was saved, and how many instances the recipe holds.
+    void save (CircleScopeProcessor&, const juce::File&, std::function<void (bool saved, int parts)> done);
     std::optional<Recipe> read (const juce::File&, juce::String& error);
 
     // Gives an instance a part: its settings, then its sound, which takes

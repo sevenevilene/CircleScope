@@ -3,8 +3,9 @@
 // A recipe is the sound of one moment and the settings of every instance
 // in a drawing. The viewer makes an instance of the plugin for each, with
 // no audio coming in, gives each its settings and its sound, and shows the
-// first one's editor: the same scope, controls, slices, camera and saving
-// as in the plugin. Nothing more is heard, so the drawing stands at its
+// first one's scope and controls, laid out like an image editor
+// (ViewerEditor.h): the same scope, controls, slices, camera and saving as
+// in the plugin. Nothing more is heard, so the drawing stands at its
 // moment; with Lock to wave on it goes on moving, as it did when frozen.
 //
 // Open a recipe with File > Open (Cmd+O), by dropping it on the window, or
@@ -14,8 +15,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../PluginProcessor.h"
-#include "../PluginEditor.h"
 #include "../Recipe.h"
+#include "ViewerEditor.h"
 
 namespace
 {
@@ -26,15 +27,7 @@ struct Scene
 {
     std::vector<std::unique_ptr<CircleScopeProcessor>> instances;
     juce::File file;
-    std::unique_ptr<juce::AudioProcessorEditor> editor;
-
-    // As a plugin's host does: the instance is told before its editor goes.
-    ~Scene()
-    {
-        if (editor != nullptr)
-            instances[0]->editorBeingDeleted (editor.get());
-        editor.reset();
-    }
+    std::unique_ptr<ViewerEditor> editor;   // declared last: goes first
 };
 
 //==============================================================================
@@ -47,7 +40,7 @@ public:
 
     ViewerContent()
     {
-        setSize (980, 640);
+        setSize (1440, 900);
         setWantsKeyboardFocus (true);
     }
 
@@ -59,7 +52,6 @@ public:
         if (editor != nullptr)
         {
             addAndMakeVisible (editor);
-            setSize (editor->getWidth(), editor->getHeight());
             resized();
         }
         repaint();
@@ -91,13 +83,6 @@ public:
     {
         if (editor != nullptr)
             editor->setBounds (getLocalBounds());
-    }
-
-    // The editor resized itself (its corner): the window follows.
-    void childBoundsChanged (juce::Component* child) override
-    {
-        if (child == editor && editor->getBounds() != getLocalBounds())
-            setSize (editor->getWidth(), editor->getHeight());
     }
 
     bool keyPressed (const juce::KeyPress& key) override
@@ -160,7 +145,7 @@ public:
         content.onSaveAsked = [this] { askToSave(); };
         setContentNonOwned (&content, true);
         setResizable (true, false);
-        setResizeLimits (800, 600, 2400, 1600);
+        setResizeLimits (900, 600, 4000, 3000);
         centreWithSize (getWidth(), getHeight());
         setVisible (true);
        #if JUCE_MAC
@@ -183,9 +168,9 @@ public:
 
     void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
 
-    juce::StringArray getMenuBarNames() override { return { "File" }; }
+    juce::StringArray getMenuBarNames() override { return { "File", "View" }; }
 
-    juce::PopupMenu getMenuForIndex (int, const juce::String&) override
+    juce::PopupMenu getMenuForIndex (int index, const juce::String&) override
     {
         juce::PopupMenu menu;
         auto item = [] (const juce::String& text, int id, const juce::String& keys)
@@ -195,8 +180,23 @@ public:
             i.shortcutKeyDescription = keys;
             return i;
         };
+        auto* editor = scene != nullptr ? scene->editor.get() : nullptr;
+        const bool open = editor != nullptr;
+
+        if (index == 1)
+        {
+            menu.addItem (item ("Show Panel", 10, "Tab").setEnabled (open).setTicked (open && editor->isPanelShown())
+                              .setAction ([editor] { editor->togglePanel(); }));
+            menu.addItem (item ("Full Screen", 11, "double-click").setEnabled (open).setAction ([editor] { editor->toggleFullScreen(); }));
+            return menu;
+        }
+
         menu.addItem (item ("Open...", 1, "Cmd+O").setAction ([this] { askToOpen(); }));
-        menu.addItem (item ("Save Recipe As...", 2, "Cmd+Shift+S").setEnabled (scene != nullptr).setAction ([this] { askToSave(); }));
+        menu.addItem (item ("Save Recipe As...", 2, "Cmd+Shift+S").setEnabled (open).setAction ([this] { askToSave(); }));
+        menu.addSeparator();
+        menu.addItem (item ("Save Image", 4, "S").setEnabled (open).setAction ([editor] { editor->saveImage(); }));
+        menu.addItem (item ("Save Volume", 5, "V").setEnabled (open).setAction ([editor] { editor->saveVolume(); }));
+        menu.addItem (item ("Save Slices", 6, "X").setEnabled (open).setAction ([editor] { editor->saveSlices(); }));
        #if ! JUCE_MAC
         menu.addSeparator();
         menu.addItem (juce::PopupMenu::Item ("Quit").setID (3).setAction ([] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }));
@@ -232,7 +232,8 @@ public:
         if (scope::ColourScale scale; scale.fromString (loaded->colourScale))
             scope::SceneColours::get().write (scale, loaded->colourScaleChanged);
 
-        made->editor.reset (made->instances[0]->createEditorIfNeeded());
+        made->editor = std::make_unique<ViewerEditor> (*made->instances[0], (int) made->instances.size());
+        made->editor->setFile (file);
         scene = std::move (made);
         content.show (scene->editor.get());
         setName (file.getFileNameWithoutExtension() + " - CircleScope Viewer");
@@ -264,12 +265,10 @@ public:
                                   if (file == juce::File() || scene == nullptr)
                                       return;
                                   file = file.withFileExtension (recipe::extension);
-                                  if (auto* editor = dynamic_cast<CircleScopeEditor*> (scene->editor.get()))
-                                  {
-                                      editor->saveRecipe (file);
-                                      scene->file = file;
-                                      setName (file.getFileNameWithoutExtension() + " - CircleScope Viewer");
-                                  }
+                                  scene->editor->saveRecipe (file);
+                                  scene->editor->setFile (file);
+                                  scene->file = file;
+                                  setName (file.getFileNameWithoutExtension() + " - CircleScope Viewer");
                               });
     }
 

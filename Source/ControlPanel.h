@@ -156,7 +156,8 @@ public:
         const auto text = getLocalBounds().reduced (5, 2);
         g.drawText (stack.count == 0 ? juce::String ("Slices: turn them up") : juce::String ("cut at"), text, juce::Justification::topLeft);
         g.drawText ("shown at" + (furthest > 1.001f ? " (x" + juce::String (furthest, 1) + ")" : juce::String()), text, juce::Justification::bottomLeft);
-        g.drawText ("back  to  front", text, juce::Justification::topRight);
+        if (stack.count == 0 || getWidth() >= 480)   // narrow, the handles need the room
+            g.drawText ("back  to  front", text, juce::Justification::topRight);
     }
 
     void mouseMove (const juce::MouseEvent& e) override { pick (sliceAt (e.position.x)); }
@@ -313,6 +314,17 @@ public:
         if (trailingComponent != nullptr)
             addAndMakeVisible (trailingComponent);
 
+        const char* sectionNames[numSections] = { "DRAWING", "PICTURE", "SIGNAL", "PLANE AND COLOURS", "FIELD", "SLICES", "CAMERA", "STREAMS" };
+        for (int i = 0; i < numSections; ++i)
+        {
+            auto& heading = headings[(size_t) i];
+            heading.setText (sectionNames[i], juce::dontSendNotification);
+            heading.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            heading.setColour (juce::Label::textColourId, juce::Colour (0xff9d97e8));
+            heading.setInterceptsMouseClicks (false, false);
+            addChildComponent (heading);
+        }
+
         auto& apvts = p.apvts;
         auto setUp = [this, &apvts] (LabelledSlider& ls, const char* paramId, const char* name, const char* suffix)
         {
@@ -443,8 +455,30 @@ public:
     // height goes by the mode. onHeightChanged says when that changed.
     static constexpr int rowHeight = 30, curveHeight = 60;
 
+    // One column, in sections with headings, for a side panel (CircleScope
+    // Viewer); otherwise rows across, under the scope, as in the plugin.
+    void setColumnLayout (bool shouldBeColumn)
+    {
+        column = shouldBeColumn;
+
+        // The column scrolls: the wheel is for that, not for the slider
+        // that happens to be under the pointer.
+        for (auto* child : getChildren())
+            if (auto* slider = dynamic_cast<juce::Slider*> (child))
+                slider->setScrollWheelEnabled (! column);
+
+        for (auto& heading : headings)
+            heading.setVisible (false);   // the column's layout shows the ones it has
+        resized();
+        if (onHeightChanged)
+            onHeightChanged();
+    }
+
     int getPreferredHeight() const
     {
+        if (column)
+            return const_cast<ControlPanel*> (this)->layOutColumn (false);
+
         // Slices take the place of the volume's lens, and have a row, or
         // three and their strip when they are on.
         const bool space = showsField && ! showsSpectrum;
@@ -472,6 +506,12 @@ public:
 
     void resized() override
     {
+        if (column)
+        {
+            layOutColumn (true);
+            return;
+        }
+
         auto controls = getLocalBounds().reduced (10, 6);
         auto nextRow = [&controls] { return controls.removeFromTop (rowHeight).reduced (0, 3); };
 
@@ -653,6 +693,146 @@ public:
     }
 
 private:
+    // The column: every control shown in a row of its own, a label to its
+    // left, or a few side by side, in sections. Gives the height it takes;
+    // with apply, puts the controls there too.
+    int layOutColumn (bool apply)
+    {
+        constexpr int labelWidth = 84, gap = 6;
+        const int left = 12, width = juce::jmax (120, getWidth() - 2 * left);
+        int y = 4;
+
+        auto place = [apply] (juce::Component& c, juce::Rectangle<int> r) { if (apply) c.setBounds (r); };
+        auto row = [&] (int h) { const juce::Rectangle<int> r (left, y, width, h); y += h; return r.reduced (0, 3); };
+        auto heading = [&] (Section section, bool shown)
+        {
+            auto& label = headings[(size_t) section];
+            if (apply)
+                label.setVisible (shown);
+            if (! shown)
+                return;
+            y += 10;
+            place (label, { left, y, width, 18 });
+            y += 22;
+        };
+        auto slider = [&] (LabelledSlider& ls)
+        {
+            if (! ls.slider.isVisible())
+                return;
+            auto r = row (rowHeight);
+            place (ls.label, r.removeFromLeft (labelWidth));
+            place (ls.slider, r);
+        };
+        auto whole = [&] (juce::Component& c, int h)
+        {
+            if (c.isVisible())
+                place (c, row (h));
+        };
+        auto labelled = [&] (juce::Label& label, juce::Component& c)
+        {
+            if (! c.isVisible())
+                return;
+            auto r = row (rowHeight);
+            place (label, r.removeFromLeft (labelWidth));
+            place (c, r);
+        };
+        auto across = [&] (std::initializer_list<juce::Component*> items)
+        {
+            int shown = 0;
+            for (auto* c : items)
+                shown += c->isVisible() ? 1 : 0;
+            if (shown == 0)
+                return;
+            auto r = row (rowHeight);
+            const int each = (r.getWidth() + gap) / shown - gap;
+            for (auto* c : items)
+                if (c->isVisible())
+                {
+                    place (*c, r.removeFromLeft (each));
+                    r.removeFromLeft (gap);
+                }
+        };
+
+        if (trailingComponent != nullptr)
+            whole (*trailingComponent, rowHeight);
+
+        heading (drawingSection, true);
+        whole (modeBox, rowHeight);
+        whole (colourBox, rowHeight);
+        whole (layoutBox, rowHeight);
+        across ({ &invertButton, &guidesButton, &testButton });
+
+        heading (pictureSection, true);
+        for (auto* ls : { &afterglow, &alpha, &brightness, &contrast, &blur })
+            slider (*ls);
+        labelled (blendLabel, blendBox);
+        labelled (layerLabel, layerBox);
+
+        heading (signalSection, true);
+        for (auto* ls : { &window, &delay, &lowCut, &highCut })
+            slider (*ls);
+        labelled (swingLabel, swingMotionBox);
+        slider (swingRate);
+        whole (swingSyncButton, rowHeight);
+
+        heading (planeSection, true);
+        labelled (planeLabel, planeBox);
+        for (auto* ls : { &planeRotX, &planeRotY, &planeRotZ, &posX, &posY, &posZ })
+            slider (*ls);
+        whole (sumButton, rowHeight);
+        labelled (coloursLabel, colourScale);
+
+        heading (fieldSection, showsField);
+        if (showsField)
+        {
+            across ({ &fieldShapeBox, &fieldVolumeButton });
+            for (auto* ls : { &fieldSpan, &fieldDensity, &fieldFade, &fieldSpeed })
+                slider (*ls);
+            whole (fieldLockButton, rowHeight);
+            whole (fadeCurve, curveHeight);
+            whole (showCurve, curveHeight);
+            for (auto* ls : { &fieldFocus, &fieldAperture, &fieldPolarity, &fieldSaturation })
+                slider (*ls);
+            whole (fieldInterfereButton, rowHeight);
+            whole (fieldEqButton, rowHeight);
+            slider (fieldEqWidth);
+            whole (fieldCurve, curveHeight);
+        }
+
+        heading (slicesSection, slices.slider.isVisible());
+        slider (slices);
+        across ({ &sliceAxisBox, &sliceEvenButton });
+        for (auto* ls : { &sliceCentre, &sliceRange, &sliceGap, &sliceThickness, &sliceOpacity })
+            slider (*ls);
+        whole (sliceEditor, curveHeight);
+        whole (saveSlicesButton, rowHeight);
+
+        heading (cameraSection, true);
+        for (auto* ls : { &viewYaw, &viewPitch, &viewRoll })
+            slider (*ls);
+
+        // Two rows of eight streams, then Divide and how many are listening.
+        heading (streamsSection, true);
+        for (int half = 0; half < 2; ++half)
+        {
+            auto r = row (rowHeight);
+            const int each = r.getWidth() / (net::maxStreams / 2);
+            for (int i = 0; i < net::maxStreams / 2; ++i)
+                place (streamButtons[(size_t) (half * net::maxStreams / 2 + i)], r.removeFromLeft (each));
+        }
+        {
+            auto r = row (rowHeight);
+            place (divideButton, r.removeFromLeft (90));
+            place (streamStatus, r);
+        }
+        if (apply)
+            streamLabel.setVisible (false);   // the heading says it
+
+        return y + 12;
+    }
+
+    enum Section { drawingSection = 0, pictureSection, signalSection, planeSection, fieldSection, slicesSection, cameraSection, streamsSection, numSections };
+
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
@@ -796,6 +976,8 @@ private:
     const bool isTranslucent;
     int shownState = -1;                             // the mode, the field's shape, and whether the EQ's curve shows
     bool showsSwing = false, showsField = false, showsCurve = false, showsSpectrum = false, showsShells = false, showsByPitch = false, showsSlices = false;
+    bool column = false;                             // laid out in one column (setColumnLayout)
+    std::array<juce::Label, numSections> headings;   // of the column's sections
 
     juce::ComboBox modeBox, colourBox, layoutBox, blendBox, layerBox, swingMotionBox, planeBox, fieldShapeBox, sliceAxisBox;
     juce::ToggleButton guidesButton { "Guides" }, testButton { "Test tone" }, invertButton { "Invert" }, divideButton { "Divide" },

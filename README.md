@@ -373,11 +373,15 @@ sound per instance, which is all the analyser reads. It is a zip of
 32-bit float WAV per instance.
 
 **CircleScope Viewer** opens a recipe (double-click it, drop it on the
-window, or File > Open) and draws it again with the plugin's own editor
-and no audio coming in: live, at any size, with everything in the controls
-still to change. With Lock to wave on it goes on moving as it did. S, V
-and X save images, volumes and slices as in the plugin, Save recipe saves
-it again as changed, and File > Save Recipe As saves it where you choose.
+window, or File > Open) and draws it again with the plugin's own scope and
+controls and no audio coming in: live, at any size, with everything still
+to change. With Lock to wave on it goes on moving as it did. It is laid out
+like an image editor: the picture fills the window, the controls are a
+column in a panel on the right, in sections, that scrolls (Tab hides it),
+a toolbar along the top saves an image, a volume, the slices or the recipe
+(S, V and X do the first three), and a status bar along the bottom says
+what was saved and how fast it draws. File > Save Recipe As saves the
+recipe where you choose; double-click the picture for full screen.
 
 ## CircleScope Wall
 

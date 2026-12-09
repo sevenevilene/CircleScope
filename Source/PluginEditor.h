@@ -25,6 +25,10 @@ public:
     // Says something over the scope for a few seconds.
     void showMessage (const juce::String&);
 
+    // What to say when an image, a volume, slices or a recipe were saved,
+    // or could not be (parts: how many instances a recipe holds).
+    static juce::String savedMessage (const juce::File&, bool saved, int parts = 1);
+
 private:
     void toggleFullScreen();
     void timerCallback() override;
