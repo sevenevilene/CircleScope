@@ -69,6 +69,21 @@
 // field on its planes how much of their light is added, in the field's
 // volume how much a point hides what is behind it.
 //
+// Slices show the field (Field mode, in space) as a stack of flat cuts
+// through it instead of as a volume or on the planes: so many cuts, 0
+// being off (Slices.h). Each is a square across the block a saved volume
+// holds, cut at its own depth along Slice axis (towards the viewer,
+// upward or across). Slice centre and Slice range spread them evenly over
+// the block, as percent of half its side, and each can be moved from
+// there by hand (ScopeSource::sliceNudge). Where a cut is taken is apart
+// from where it is shown: Slice gap moves them all out from the centre or
+// together (100 % shows each where it was cut), and Slices stacked evenly
+// shows them evenly spaced whatever depths they were cut at, like sheets
+// in a stack. Slice thickness makes each cut a slab: the field averaged
+// over that much of the depth, 100 % being as thick as the stack's even
+// spacing, so that they meet. Slice opacity is how much a slice hides
+// those behind it.
+//
 // Invert turns the finished picture into its negative, as a photo editor
 // does: every colour becomes its opposite, black becomes white. It is of the
 // whole picture, guides and all layers, so it is on if any layer has it on.
@@ -85,6 +100,7 @@ namespace scope
         pPlane, pPlaneRotX, pPlaneRotY, pPlaneRotZ, pViewYaw, pViewPitch, pViewRoll,
         pPosX, pPosY, pPosZ, pFieldFade, pFieldLock, pFieldSpeed, pFieldVolume, pFieldDensity, pFieldShape, pFieldEq, pFieldEqWidth, pFieldFocus, pFieldAperture,
         pCamX, pCamY, pCamZ, pAlpha, pFieldPolarity, pFieldInterfere, pFieldSaturation, pFieldSpan, pInvert,
+        pSlices, pSliceCentre, pSliceRange, pSliceGap, pSliceThickness, pSliceOpacity, pSliceAxis, pSliceEven,
         numParams
     };
 
@@ -177,5 +193,13 @@ namespace scope
         { "fieldsaturation", "Field saturation", ParamKind::real, 0.0f, 100.0f, 0.1f, 1.0f, 0.0f,  "%",  "",                                -1 },
         { "fieldspan",  "Field span", ParamKind::real,    0.5f,  30.0f,   0.1f,  0.5f,  4.0f,     "s",  "",                                -1 },
         { "invert",     "Invert",     ParamKind::toggle,  0.0f,   1.0f,   1.0f,  1.0f,  0.0f,     "",   "",                                -1 },
+        { "slices",     "Slices",     ParamKind::real,    0.0f,  16.0f,   1.0f,  1.0f,  0.0f,     "",   "",                                -1 },
+        { "slicecentre", "Slice centre", ParamKind::real, -100.0f, 100.0f, 0.1f, 1.0f,  0.0f,     "%",  "",                                -1 },
+        { "slicerange", "Slice range", ParamKind::real,   0.0f, 100.0f,   0.1f,  1.0f,  80.0f,    "%",  "",                                -1 },
+        { "slicegap",   "Slice gap",  ParamKind::real,    0.0f, 400.0f,   0.1f,  1.0f,  100.0f,   "%",  "",                                -1 },
+        { "slicethickness", "Slice thickness", ParamKind::real, 0.0f, 100.0f, 0.1f, 1.0f, 0.0f,  "%",  "",                                -1 },
+        { "sliceopacity", "Slice opacity", ParamKind::real, 0.0f, 100.0f, 0.1f, 1.0f,  50.0f,    "%",  "",                                -1 },
+        { "sliceaxis",  "Slice axis", ParamKind::choice,  0.0f,   2.0f,   1.0f,  1.0f,  0.0f,     "",   "Depth|Height|Width",              -1 },
+        { "sliceeven",  "Slices stacked evenly", ParamKind::toggle, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f, "",   "",                                -1 },
     };
 }

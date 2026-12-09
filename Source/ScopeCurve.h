@@ -122,6 +122,8 @@ namespace scope
         float eqWidth = 2.0f;                    // this many octaves wide,
         float curve[fieldCurvePoints] {};        // about the pitch the curve gives for the distance
         float show[fieldCurvePoints] {};         // how visible a point is by how strongly the wave swings there: 0..1, from still to full
+        float sliceNudge[16] {};                 // how far each slice has been moved by hand (Slices.h)
+        int sliceSelected = -1;                  // and the one to pick out, if any
 
         void clear()
         {

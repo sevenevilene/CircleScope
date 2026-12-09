@@ -556,20 +556,14 @@ namespace
         }
     )";
 
-    // The field itself, not a view of it: one flat cut through it, straight
-    // on, a pixel to a point, for saving the field as a block of voxels
-    // (ScopeComponent::saveVolume). A point's colour is what the volume
-    // shader would add there, and its alpha how solid it is there: 1 where
-    // a wave at full scale is fully seen and not faded.
-    const juce::String voxelFragmentShader = juce::String (fieldCommon) + R"(
-        uniform vec3 centre;      // of the block, in the scene
-        uniform float halfSide;   // half its side
-        uniform float depth;      // of this cut, from the centre towards the viewer
-        varying vec2 uv;
-
-        void main()
+    // The field itself, not a view of it: its colour at a point, as the
+    // volume shader would add it there, and in its alpha how solid it is
+    // there: 1 where a wave at full scale is fully seen and not faded. Or
+    // the same over a slab of depth about the point (slabAt): the colours
+    // averaged by how solid each is, and how solid it is on average.
+    const juce::String cutCommon = juce::String (fieldCommon) + R"(
+        vec4 cutAt (vec3 p)
         {
-            vec3 p = centre + vec3 ((uv * 2.0 - 1.0) * halfSide, depth);
             vec3 glow = vec3 (0.0);
             float thick = 0.0, strong = 0.0;
 
@@ -594,7 +588,68 @@ namespace
                 strong += m;
             }
 
-            gl_FragColor = vec4 (clamp (glow / max (strong, 1.0e-5), 0.0, 1.0), clamp (thick, 0.0, 1.0));
+            return vec4 (clamp (glow / max (strong, 1.0e-5), 0.0, 1.0), clamp (thick, 0.0, 1.0));
+        }
+
+        uniform vec3 across;      // the axis a slab is thick along
+        uniform float slab;       // half its thickness, in scene units; 0 is a flat cut
+
+        vec4 slabAt (vec3 p)
+        {
+            if (slab <= 0.0)
+                return cutAt (p);
+
+            vec3 light = vec3 (0.0);
+            float solid = 0.0;
+            for (int i = 0; i < 7; ++i)
+            {
+                vec4 c = cutAt (p + across * (slab * (float (i) / 3.0 - 1.0)));
+                light += c.a * c.rgb;
+                solid += c.a;
+            }
+            return vec4 (light / max (solid, 1.0e-5), solid / 7.0);
+        }
+    )";
+
+    // One flat cut through the field, straight on, a pixel to a point, for
+    // saving the field as a block of voxels (ScopeComponent::saveVolume) or
+    // as a stack of slices (ScopeComponent::saveSlices).
+    const juce::String voxelFragmentShader = cutCommon + R"(
+        uniform vec3 centre;      // of the block, in the scene
+        uniform float halfSide;   // half its side
+        uniform float depth;      // of this cut, from the centre along the third axis
+        uniform mat3 cutAxes;     // the cut's right, up, and the axis it is cut along
+        varying vec2 uv;
+
+        void main()
+        {
+            gl_FragColor = slabAt (centre + cutAxes * vec3 ((uv * 2.0 - 1.0) * halfSide, depth));
+        }
+    )";
+
+    // The field as a stack of slices (Slices.h), each a square in the scene
+    // (fieldVertexShader puts it there) showing the field as it is where
+    // the slice was cut, which is not where it is shown unless the gap is
+    // 100 %. Its light is added in front of what is behind it, which it
+    // hides by how solid the field is and the opacity: the slices are
+    // drawn from the back. Its edge is a thin line, so that an empty
+    // slice still shows where it is.
+    const juce::String sliceFragmentShader = cutCommon + R"(
+        uniform vec3 cutShift;    // from where the slice is shown to where it was cut
+        uniform float opacity;
+        uniform vec3 origin;      // the slice's centre, as shown
+        uniform mat3 plane;       // and its right and up
+        uniform float halfSide;   // half its side
+        uniform vec3 rim;         // the colour of its edge
+        varying vec3 where;
+
+        void main()
+        {
+            vec4 c = slabAt (where + cutShift);
+            vec3 d = where - origin;
+            float edge = 1.0 - max (abs (dot (d, plane[0])), abs (dot (d, plane[1]))) / halfSide;
+            float line = 1.0 - smoothstep (0.0, 0.006, edge);
+            gl_FragColor = vec4 (c.a * c.rgb + line * rim, max (opacity * c.a, 0.5 * line * max (rim.r, max (rim.g, rim.b))));
         }
     )";
 
@@ -677,17 +732,20 @@ namespace
     constexpr const char* copyFragmentShader = R"(
         uniform sampler2D image;
         uniform float invert;     // 1: the negative of the image
-        uniform float grey;       // 1: only how bright it is, for an eye of an anaglyph
+        uniform float grey;       // above 0: only how bright it is, times this, for an eye of an anaglyph
         varying vec2 uv;
         void main()
         {
             vec3 c = texture2D (image, uv).rgb;
             c = mix (c, 1.0 - clamp (c, 0.0, 1.0), invert);
-            gl_FragColor = vec4 (mix (c, vec3 (max (c.r, max (c.g, c.b))), grey), 1.0);
+            if (grey > 0.0)
+                c = vec3 (min (max (c.r, max (c.g, c.b)) * grey, 1.0));
+            gl_FragColor = vec4 (c, 1.0);
         }
     )";
 
     using scope::plotRadius;
+    constexpr float blueEyeGain = 1.6f;    // Red / blue: how much brighter the blue eye's picture is
     constexpr int panelMargin = 16;        // logical px around each square
     constexpr float baseExposure = 1.2f;   // at 100 % brightness
     constexpr float haloGain = 1.5f;
@@ -700,6 +758,7 @@ namespace
     constexpr int volumeSteps = 64, evenedVolumeSteps = 32, savedVolumeSteps = 192;
     constexpr float eveningAfterglowMs = 100.0f;
     constexpr int volumeSide = 256;        // of a saved volume, in voxels
+    constexpr int sliceSide = 2048;        // of a saved slice, in pixels
     constexpr int imageLongSide = 5120;    // of a saved image, in pixels (never less than the screen's)
     constexpr float barY = -0.95f;         // correlation bar height in the goniometer
     constexpr float fieldSheet = 40.0f;    // half the side of a plane of a field: it goes on for ever, this is far enough
@@ -740,7 +799,7 @@ public:
 
     ~LayerRenderer()
     {
-        for (auto* target : { &accumTarget, &currentTarget, &blurTempTarget, &blurTarget, &volumeTarget })
+        for (auto* target : { &accumTarget, &currentTarget, &blurTempTarget, &blurTarget, &volumeTarget, &sliceTarget })
             target->release();
         for (auto texture : { fieldTexture, spectrumTexture })
             if (texture != 0)
@@ -756,8 +815,9 @@ public:
     bool hasVolume() const { return frame != nullptr && frame->numSources > 0 && ! frame->spectrum && fieldTexture != 0; }
     float volumeHalfSide() const;
 
-    // One cut through that field, over the whole of the bound target.
-    void drawVoxels (float halfSide, float depth);
+    // One cut through that field, over the whole of the bound target: at
+    // a depth along the third of the axes, as a slab half as thick as slab.
+    void drawVoxels (float halfSide, float depth, const scope::Mat3& axes = {}, float slab = 0.0f);
 
     ScopeComponent& owner;
     const scope::CurveFeed& feed;
@@ -773,8 +833,10 @@ private:
     void useSources (juce::OpenGLShaderProgram&);
     void drawField (const PanelPlacement&, const scope::Camera& camera, float alphaScale);
     void drawVolume (const PanelPlacement&, const scope::Camera& camera);
+    void drawSlices (const PanelPlacement&, const scope::Camera& camera);
 
     RenderTarget volumeTarget;                       // the field as a volume, at half resolution
+    RenderTarget sliceTarget;                        // or as slices, at full resolution
 
     GLuint fieldTexture = 0;                         // the sources' waves, one row each
     GLuint spectrumTexture = 0;                      // or their spectrograms, one under the other
@@ -983,6 +1045,7 @@ void ScopeComponent::newOpenGLContextCreated()
     fieldShader = buildShader (context, fieldVertexShader, fieldFragmentShader.toRawUTF8());
     volumeShader = buildShader (context, volumeVertexShader, volumeFragmentShader.toRawUTF8());
     voxelShader = buildShader (context, fullScreenVertexShader, voxelFragmentShader.toRawUTF8());
+    sliceShader = buildShader (context, fieldVertexShader, sliceFragmentShader.toRawUTF8());
     blurShader = buildShader (context, fullScreenVertexShader, blurFragmentShader);
     blendShader = buildShader (context, fullScreenVertexShader, blendFragmentShader);
     copyShader = buildShader (context, fullScreenVertexShader, copyFragmentShader);
@@ -992,6 +1055,7 @@ void ScopeComponent::newOpenGLContextCreated()
         fieldShader.reset();
         volumeShader.reset();
         voxelShader.reset();
+        sliceShader.reset();
         blurShader.reset();
         blendShader.reset();
         copyShader.reset();
@@ -1022,6 +1086,7 @@ void ScopeComponent::openGLContextClosing()
     fieldShader.reset();
     volumeShader.reset();
     voxelShader.reset();
+    sliceShader.reset();
     blurShader.reset();
     blendShader.reset();
     copyShader.reset();
@@ -1050,7 +1115,8 @@ ScopeComponent::Look ScopeComponent::readLook (const ScopeParamSet* params)
              get (pAlpha) * 0.01f,
              get (pFieldInterfere) > 0.5f,
              get (pFieldSaturation) * 0.01f,
-             get (pInvert) > 0.5f };
+             get (pInvert) > 0.5f,
+             sliceStackOf (get) };
 }
 
 scope::Camera ScopeComponent::cameraOf (const Look& look)
@@ -1275,16 +1341,30 @@ void ScopeComponent::LayerRenderer::render (View view, const scope::Camera& came
         const auto placement = placePanel (layout, 0, w, h, margin, view, false);
 
         // A spectrogram is flat: it is on its plane, volume or not.
-        if (look.fieldVolume && owner.volumeShader != nullptr && ! frame->spectrum)
+        const bool slices = look.slices.count > 0 && owner.sliceShader != nullptr && ! frame->spectrum;
+        if (slices || (look.fieldVolume && owner.volumeShader != nullptr && ! frame->spectrum))
         {
-            // The volume once, at half size (or whole, drawn fine), then
-            // that onto both buffers.
-            const int part = owner.fineVolume ? 1 : 2;
-            volumeTarget.ensure (pixelW / part, h / part);
-            volumeTarget.bind();
-            glDisable (GL_BLEND);
-            drawVolume (placement, camera);
-            glEnable (GL_BLEND);
+            // The slices, or the volume at half size (or whole, drawn
+            // fine), once; then that onto both buffers.
+            auto& target = slices ? sliceTarget : volumeTarget;
+            if (slices)
+            {
+                target.ensure (pixelW, h);
+                target.bind();
+                glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
+                glClear (GL_COLOR_BUFFER_BIT);
+                glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                drawSlices (placement, camera);
+            }
+            else
+            {
+                const int part = owner.fineVolume ? 1 : 2;
+                target.ensure (pixelW / part, h / part);
+                target.bind();
+                glDisable (GL_BLEND);
+                drawVolume (placement, camera);
+                glEnable (GL_BLEND);
+            }
 
             glBlendFunc (GL_CONSTANT_ALPHA, GL_ONE);
             owner.copyShader->use();
@@ -1295,7 +1375,7 @@ void ScopeComponent::LayerRenderer::render (View view, const scope::Camera& came
             {
                 target->bind();
                 glBlendColor (0.0f, 0.0f, 0.0f, target == &accumTarget ? 1.0f - keep : 1.0f);
-                bindTexture (0, volumeTarget.texture);
+                bindTexture (0, slices ? sliceTarget.texture : volumeTarget.texture);
                 owner.drawFullScreen (*owner.copyShader);
             }
             bindTexture (0, 0);
@@ -1518,14 +1598,80 @@ float ScopeComponent::LayerRenderer::volumeHalfSide() const
     return juce::jmin (bound, 2.0f);
 }
 
-void ScopeComponent::LayerRenderer::drawVoxels (float halfSide, float depth)
+void ScopeComponent::LayerRenderer::drawVoxels (float halfSide, float depth, const scope::Mat3& axes, float slab)
 {
     auto& shader = *owner.voxelShader;
     useSources (shader);
     shader.setUniform ("centre", 0.0f, 0.0f, 0.0f);
     shader.setUniform ("halfSide", halfSide);
     shader.setUniform ("depth", depth);
+    shader.setUniformMat3 ("cutAxes", axes.m, 1, GL_FALSE);
+    shader.setUniform ("across", axes.m[6], axes.m[7], axes.m[8]);
+    shader.setUniform ("slab", slab);
     owner.drawFullScreen (shader);
+    bindTexture (0, 0);
+}
+
+// The field of the frame as a stack of slices (Slices.h) in the scene,
+// into the bound target, which blends them over what is behind. They are
+// squares across the block a saved volume holds, drawn from the one
+// furthest from the eye to the nearest.
+void ScopeComponent::LayerRenderer::drawSlices (const PanelPlacement& p, const scope::Camera& camera)
+{
+    const auto& stack = look.slices;
+    auto& shader = *owner.sliceShader;
+    useSources (shader);
+
+    const float half = volumeHalfSide();
+    const auto axes = stack.orientation();
+    const scope::Vec3 along { axes.m[6], axes.m[7], axes.m[8] };
+    shader.setUniform ("transform", p.scaleX, p.scaleY, p.offsetX, p.offsetY);
+    shader.setUniformMat3 ("camera", camera.turn.m, 1, GL_FALSE);
+    shader.setUniform ("cameraShift", camera.shift.x, camera.shift.y, camera.shift.z);
+    shader.setUniformMat3 ("plane", axes.m, 1, GL_FALSE);
+    shader.setUniform ("halfSide", half);
+    shader.setUniform ("across", along.x, along.y, along.z);
+    shader.setUniform ("slab", stack.halfThickness() * half);
+    shader.setUniform ("opacity", juce::jlimit (0.0f, 1.0f, stack.opacity));
+
+    // Where the eye is in the scene: the camera turned back, its transpose.
+    scope::Mat3 back;
+    for (int col = 0; col < 3; ++col)
+        for (int row = 0; row < 3; ++row)
+            back.m[col * 3 + row] = camera.turn.m[row * 3 + col];
+    const auto eyeAt = back * scope::Vec3 { owner.eyeX - camera.shift.x, -camera.shift.y, scope::eyeDistance - camera.shift.z };
+    const float eyeAlong = eyeAt.x * along.x + eyeAt.y * along.y + eyeAt.z * along.z;
+
+    struct Shown { int index; float cut, at; };
+    std::array<Shown, scope::maxSlices> order;
+    const int count = juce::jmin (stack.count, scope::maxSlices);
+    for (int i = 0; i < count; ++i)
+    {
+        const float cut = stack.cutAt (i, frame->sliceNudge[i]);
+        order[(size_t) i] = { i, cut, stack.shownAt (i, cut) };
+    }
+    // The slices are parallel, so the furthest from the eye is the one
+    // furthest from it along their axis.
+    std::sort (order.begin(), order.begin() + count, [half, eyeAlong] (const Shown& a, const Shown& b)
+               { return std::abs (a.at * half - eyeAlong) > std::abs (b.at * half - eyeAlong); });
+
+    owner.vertices.clear();
+    auto v = [half] (float x, float y) { return Vertex { x * half, y * half, 0.0f, 0.0f, 0.0f, 0.0f }; };
+    owner.vertices.insert (owner.vertices.end(), { v (-1, -1), v (1, -1), v (1, 1), v (-1, -1), v (1, 1), v (-1, 1) });
+    const auto position = glGetAttribLocation (shader.getProgramID(), "position");
+
+    for (int n = 0; n < count; ++n)
+    {
+        const auto& slice = order[(size_t) n];
+        const float shownAt = slice.at * half, shift = (slice.cut - slice.at) * half;
+        shader.setUniform ("origin", along.x * shownAt, along.y * shownAt, along.z * shownAt);
+        shader.setUniform ("cutShift", along.x * shift, along.y * shift, along.z * shift);
+        if (slice.index == frame->sliceSelected)
+            shader.setUniform ("rim", 0.5f, 0.47f, 0.87f);
+        else
+            shader.setUniform ("rim", 0.09f, 0.09f, 0.1f);
+        owner.drawVertices (owner.vertices, position, -1);
+    }
     bindTexture (0, 0);
 }
 
@@ -1598,6 +1744,7 @@ void ScopeComponent::renderOpenGL()
     drawScene ((GLuint) screenFbo, w, h, scale, dt);
     saveWantedImage ((GLuint) screenFbo, w, h, scale);
     saveWantedVolume ((GLuint) screenFbo, w, h);
+    saveWantedSlices ((GLuint) screenFbo, w, h);
 
     for (int unit = 3; unit >= 0; --unit)
         bindTexture (unit, 0);
@@ -1812,6 +1959,121 @@ void ScopeComponent::saveWantedVolume (GLuint screenFbo, int w, int h)
     });
 }
 
+void ScopeComponent::saveSlices (const juce::File& folder)
+{
+    const juce::SpinLock::ScopedLockType lock (imageLock);
+    slicesWanted = folder;
+}
+
+// The field's slices as they are shown: the lowest layer that has a field
+// in space and slices, each slice cut straight on, sliceSide pixels square,
+// read back, and written on another thread as PNGs, with stack.txt.
+void ScopeComponent::saveWantedSlices (GLuint screenFbo, int w, int h)
+{
+    juce::File folder;
+    {
+        const juce::SpinLock::ScopedLockType lock (imageLock);
+        std::swap (folder, slicesWanted);
+    }
+    if (folder == juce::File())
+        return;
+
+    constexpr int n = sliceSide;
+    const auto found = std::find_if (layers.begin(), layers.end(), [] (const auto& layer) { return layer->hasVolume() && layer->look.slices.count > 0; });
+    const bool there = voxelShader != nullptr && found != layers.end();
+
+    struct Cut { int index; float cut, shown; std::vector<juce::uint8> pixels; };
+    auto cuts = std::make_shared<std::vector<Cut>>();
+    scope::SliceStack stack;
+    float half = 1.0f;
+
+    if (there)
+    {
+        const auto& layer = **found;
+        stack = layer.look.slices;
+        half = layer.volumeHalfSide();
+        const auto axes = stack.orientation();
+
+        RenderTarget target;
+        target.ensure (n, n, false);
+        glDisable (GL_BLEND);
+        glPixelStorei (GL_PACK_ALIGNMENT, 1);
+        for (int i = 0; i < stack.count; ++i)
+        {
+            const float cut = stack.cutAt (i, layer.frame->sliceNudge[i]);
+            cuts->push_back ({ i, cut, stack.shownAt (i, cut), std::vector<juce::uint8> ((size_t) n * n * 4) });
+            target.bind();
+            (*found)->drawVoxels (half, cut * half, axes, stack.halfThickness() * half);
+            glReadPixels (0, 0, n, n, GL_RGBA, GL_UNSIGNED_BYTE, cuts->back().pixels.data());
+        }
+        target.release();
+        glEnable (GL_BLEND);
+        glBindFramebuffer (GL_FRAMEBUFFER, screenFbo);
+        glViewport (0, 0, w, h);
+    }
+
+    juce::Component::SafePointer<ScopeComponent> safeThis (this);
+    juce::Thread::launch ([safeThis, folder, cuts, stack, half]
+    {
+        bool saved = ! cuts->empty() && folder.createDirectory().wasOk();
+
+        // Where each was cut and where it is shown, from the back, in
+        // plane units (the picture's square is 2 across) and as a fraction
+        // of the block, which is what to scale a physical stack by.
+        static const char* axisNames[] = { "depth (z, towards the viewer)", "height (y, up)", "width (x, to the right)" };
+        juce::String text;
+        text << "CircleScope slices\n\n"
+             << "Each slice is " << n << " x " << n << " pixels and shows a square " << juce::String (2.0f * half, 4) << " plane units across,\n"
+             << "the block about the centre of the scene that a saved volume holds. Its colour is the field's,\n"
+             << "and its alpha how solid the field is there: put it over black to see it as on the screen.\n\n"
+             << "Cut along: " << axisNames[juce::jlimit (0, 2, stack.axis)] << "\n"
+             << "Slices: " << stack.count << "\n"
+             << "Thickness: " << (stack.thickness > 0.0f ? juce::String (2.0f * stack.halfThickness() * half, 4) + " plane units, the field averaged over it" : juce::String ("flat cuts")) << "\n"
+             << "Gap: " << juce::String (stack.gap * 100.0f, 1) << " %" << (stack.even ? ", stacked evenly" : "") << "\n\n"
+             << "Depths are from -1 (the back of the block) to 1 (its front), and in plane units.\n\n"
+             << "slice  file           cut at              shown at\n";
+        for (const auto& c : *cuts)
+            text << juce::String (c.index + 1).paddedLeft (' ', 5) << "  slice " << juce::String (c.index + 1).paddedLeft ('0', 2) << ".png   "
+                 << juce::String (c.cut, 4).paddedLeft (' ', 7) << " (" << juce::String (c.cut * half, 4).paddedLeft (' ', 7) << ")   "
+                 << juce::String (c.shown, 4).paddedLeft (' ', 7) << " (" << juce::String (c.shown * half, 4).paddedLeft (' ', 7) << ")\n";
+        saved = saved && folder.getChildFile ("stack.txt").replaceWithText (text);
+
+        for (const auto& c : *cuts)
+        {
+            if (! saved)
+                break;
+
+            juce::Image image (juce::Image::ARGB, n, n, true, juce::SoftwareImageType());
+            {
+                juce::Image::BitmapData out (image, juce::Image::BitmapData::writeOnly);
+                for (int y = 0; y < n; ++y)
+                {
+                    const auto* src = c.pixels.data() + (size_t) (n - 1 - y) * n * 4;   // GL rows run bottom-up
+                    auto* dest = out.getLinePointer (y);
+                    for (int x = 0; x < n; ++x, src += 4, dest += out.pixelStride)
+                    {
+                        juce::PixelARGB pixel;
+                        pixel.setARGB (src[3], src[0], src[1], src[2]);
+                        pixel.premultiply();
+                        *(juce::PixelARGB*) dest = pixel;
+                    }
+                }
+            }
+
+            if (auto stream = folder.getChildFile ("slice " + juce::String (c.index + 1).paddedLeft ('0', 2) + ".png").createOutputStream())
+                saved = juce::PNGImageFormat().writeImageToStream (image, *stream);
+            else
+                saved = false;
+        }
+
+        juce::MessageManager::callAsync ([safeThis, folder, saved]
+        {
+            if (safeThis != nullptr && safeThis->onImageSaved)
+                safeThis->onImageSaved (folder, saved);
+        });
+    });
+}
+
 // Draws the scene, w x h pixels, into a framebuffer that has been cleared.
 // scale is how many pixels a logical one is; dt how long ago the last frame
 // was, in milliseconds, for the afterglow.
@@ -1873,6 +2135,7 @@ void ScopeComponent::drawScene (GLuint screenFbo, int w, int h, float scale, dou
             numEyes = 2;
             shown = (int) ((juce::Time::currentTimeMillis() * stereoRate.load() / 1000) % 2);
             break;
+        case scope::Stereo::redBlue:
         case scope::Stereo::anaglyph:   eyes[0] = { -0.5f * apart, 0, w, w };        eyes[1] = { 0.5f * apart, 0, w, w };               numEyes = 2; break;
         case scope::Stereo::leftEye:    eyes[0].x = -0.5f * apart; break;
         case scope::Stereo::rightEye:   eyes[0].x = 0.5f * apart; break;
@@ -2008,13 +2271,15 @@ void ScopeComponent::drawScene (GLuint screenFbo, int w, int h, float scale, dou
         copyShader->use();
         copyShader->setUniform ("image", (GLint) 0);
         copyShader->setUniform ("invert", inverted ? 1.0f : 0.0f);
-        copyShader->setUniform ("grey", mode == scope::Stereo::anaglyph ? 1.0f : 0.0f);
+        // An anaglyph's eyes share the screen: the left has its red, the
+        // right its green and blue, or its blue alone, made brighter.
+        const bool redBlue = mode == scope::Stereo::redBlue;
+        const bool anaglyph = (redBlue || mode == scope::Stereo::anaglyph) && numEyes == 2;
+        copyShader->setUniform ("grey", ! anaglyph ? 0.0f : redBlue && e == 1 ? blueEyeGain : 1.0f);
         bindTexture (0, canvas[top].texture);
 
-        // An anaglyph's eyes share the screen: the left has its red, the
-        // right its green and blue.
-        if (mode == scope::Stereo::anaglyph && numEyes == 2)
-            glColorMask (e == 0, e == 1, e == 1, GL_TRUE);
+        if (anaglyph)
+            glColorMask (e == 0, e == 1 && ! redBlue, e == 1, GL_TRUE);
         if (shown < 0 || shown == e || numEyes == 1)
             drawFullScreen (*copyShader);
         glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

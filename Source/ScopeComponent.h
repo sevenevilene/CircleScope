@@ -3,6 +3,7 @@
 #include <juce_opengl/juce_opengl.h>
 #include <array>
 #include "ScopeCurve.h"
+#include "Slices.h"
 
 // Draws finished frames. A scope does no analysis and sees no audio: every
 // layer is a CurveFeed, which hands it the newest frame of a drawing (the
@@ -108,6 +109,13 @@ public:
     // beside it, named like it with " slices" added. onImageSaved says
     // how it went, with the NRRD file; with no field there is none.
     void saveVolume (const juce::File& nrrdFile);
+
+    // Saves the field's slices as they are shown (Slices on, see
+    // ScopeParams.h): a folder with each slice as a PNG, its colour with how
+    // solid the field is as its alpha, cut flat (or as a slab) at its own
+    // depth, and stack.txt, which says where each was cut and where it is
+    // shown. onImageSaved says how it went, with the folder.
+    void saveSlices (const juce::File& folder);
     std::function<void (const juce::File&, bool saved)> onImageSaved;
 
     float getFramesPerSecond() const noexcept { return framesPerSecond.load(); }
@@ -138,6 +146,7 @@ private:
         bool fieldInterfere;       // the sources' waves are added before they are coloured
         float fieldPure;           // 0..1: how pure the field's colours are
         bool invert;               // the finished picture is shown as its negative
+        scope::SliceStack slices;  // the field as a stack of slices, if their count is above 0
     };
 
     // Where one panel lands in this component's framebuffer: a transform from
@@ -170,6 +179,7 @@ private:
     void drawScene (GLuint screenFbo, int w, int h, float scale, double dtMs);
     void saveWantedImage (GLuint screenFbo, int w, int h, float scale);
     void saveWantedVolume (GLuint screenFbo, int w, int h);
+    void saveWantedSlices (GLuint screenFbo, int w, int h);
     void capturePreview (GLuint screenFbo, int w, int h);
     void addTrajectoryGuides();
     void addGoniometerGuides (float correlation);
@@ -192,7 +202,7 @@ private:
     const bool showLabels;
     juce::OpenGLContext context;
 
-    std::unique_ptr<juce::OpenGLShaderProgram> lineShader, fieldShader, volumeShader, voxelShader, blurShader, blendShader, copyShader;
+    std::unique_ptr<juce::OpenGLShaderProgram> lineShader, fieldShader, volumeShader, voxelShader, sliceShader, blurShader, blendShader, copyShader;
     GLint linePosition = -1, lineColour = -1, lineOther = -1, lineDepth = -1;
     GLuint vbo = 0, vao = 0;
 
@@ -215,7 +225,7 @@ private:
     std::atomic<float> framesPerSecond { 0.0f };
 
     juce::SpinLock imageLock;
-    juce::File imageWanted, volumeWanted;            // where to save the next frame, or its field as a volume, if anywhere
+    juce::File imageWanted, volumeWanted, slicesWanted;   // where to save the next frame, or its field as a volume or as slices, if anywhere
 
     juce::SpinLock rendererNameLock;
     juce::String rendererName;

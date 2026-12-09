@@ -19,6 +19,7 @@
 //   G         guides on/off   T   test tone       E   stereo: the eyes
 //   S         save the picture as a large image (ScopeComponent::saveImage)
 //   V         save the field as a volume (ScopeComponent::saveVolume)
+//   X         save the field's slices (ScopeComponent::saveSlices)
 // Everything else is driven from the editor, host automation or MIDI.
 class FullScreenWindow : public juce::Component
 {
@@ -83,6 +84,7 @@ public:
             case 't': processor.cycleParameter (scope::pTest); return true;
             case 's': scope.saveImage (ScopeComponent::newImageFile()); return true;
             case 'v': scope.saveVolume (ScopeComponent::newImageFile (".nrrd")); return true;
+            case 'x': scope.saveSlices (ScopeComponent::newImageFile (" slices")); return true;
             case 'e': processor.stereoMode.store ((processor.stereoMode.load() + 1) % scope::numStereoModes); showStereo(); return true;
             default:  return false;
         }

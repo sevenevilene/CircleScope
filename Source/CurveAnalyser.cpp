@@ -1,5 +1,13 @@
 #include "CurveAnalyser.h"
 
+// The slices moved by hand, and the one picked out, as the controls have them.
+static void copySlices (scope::Frame& frame, const ScopeSource& source)
+{
+    for (int i = 0; i < ScopeSource::maxSliceNudges; ++i)
+        frame.sliceNudge[i] = juce::jlimit (-2.0f, 2.0f, source.sliceNudge[i].load());
+    frame.sliceSelected = source.sliceSelected.load();
+}
+
 CurveAnalyser::CurveAnalyser (const ScopeSource& own, scope::CurveFeed& feedToFill, Partners partnersToAdd)
     : Thread ("CircleScope analysis"), source (own), feed (feedToFill), partners (std::move (partnersToAdd))
 {
@@ -437,6 +445,7 @@ void CurveAnalyser::addField (scope::Frame& frame, const Range& r)
                                  : juce::jlimit (0.0f, 1.0f, lead.source.fieldCurve[i].load());
         frame.show[i] = juce::jlimit (0.0f, 1.0f, lead.source.showCurve[i].load());
     }
+    copySlices (frame, lead.source);
 
     for (int band = 0; band < scope::fieldBands; ++band)
         colours.colourAt (scope::ColourScale::placeOfBand (band), frame.bandColour[band]);
@@ -629,6 +638,7 @@ void CurveAnalyser::addShells (scope::Frame& frame)
     frame.reach = 1.0f;
     for (int i = 0; i < scope::fieldCurvePoints; ++i)
         frame.show[i] = juce::jlimit (0.0f, 1.0f, lead.source.showCurve[i].load());
+    copySlices (frame, lead.source);
     for (int band = 0; band < scope::fieldBands; ++band)
         colours.colourAt (scope::ColourScale::placeOfBand (band), frame.bandColour[band]);
 

@@ -22,15 +22,17 @@ CircleScopeEditor::CircleScopeEditor (CircleScopeProcessor& p)
         label->setColour (juce::Label::backgroundColourId, juce::Colours::black.withAlpha (0.5f));
     }
 
-    // S saves the picture as a large image, V the field as a volume, and
+    // S saves the picture as a large image, V the field as a volume, X its
+    // slices, and
     // R, F and the arrows record, freeze and step (Scrubber.h): the scope
     // takes the keys once it has been clicked in.
     scope.setWantsKeyboardFocus (true);
     scope.onImageSaved = [this] (const juce::File& file, bool saved)
     {
-        const bool volume = file.hasFileExtension ("nrrd");
+        const bool volume = file.hasFileExtension ("nrrd"), slices = file.getFileName().endsWith (" slices");
         savedLabel.setText (saved ? "Saved " + file.getFileName() + " in Pictures/CircleScope"
-                                  : volume ? "No volume saved: that takes a field (not a spectrogram)" : "Could not save the image",
+                                  : volume ? "No volume saved: that takes a field (not a spectrogram)"
+                                  : slices ? "No slices saved: that takes a field in space with Slices turned up" : "Could not save the image",
                             juce::dontSendNotification);
         savedLabel.setVisible (true);
         savedShownMs = juce::Time::getMillisecondCounterHiRes();
@@ -38,6 +40,7 @@ CircleScopeEditor::CircleScopeEditor (CircleScopeProcessor& p)
     scrubber.onChange = [this] { showScrubState(); };
     scope.setFineWhen ([this] { const auto& s = scopeProcessor.source; return s.frozen.load() || s.held.load() > 0; });   // standing still, it has the time
     controls.onHeightChanged = [this] { resized(); };
+    controls.onSaveSlices = [this] { scope.saveSlices (ScopeComponent::newImageFile (" slices")); };
 
     fullScreenButton.setTooltip ("Full screen (or double-click the scope). Esc exits.");
     fullScreenButton.onClick = [this] { toggleFullScreen(); };
@@ -84,13 +87,15 @@ bool CircleScopeEditor::keyPressed (const juce::KeyPress& key)
     }
 
     const auto letter = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
-    if (key.getModifiers().isCommandDown() || (letter != 's' && letter != 'v'))
+    if (key.getModifiers().isCommandDown() || (letter != 's' && letter != 'v' && letter != 'x'))
         return false;
 
     if (letter == 's')
         scope.saveImage (ScopeComponent::newImageFile());
-    else
+    else if (letter == 'v')
         scope.saveVolume (ScopeComponent::newImageFile (".nrrd"));
+    else
+        scope.saveSlices (ScopeComponent::newImageFile (" slices"));
     return true;
 }
 

@@ -225,9 +225,16 @@ namespace scope
     //                      with crossed eyes on any screen
     //   squeezed           both in one picture's shape, each squeezed to
     //                      half its width: what a 3D TV or projector takes
-    enum class Stereo { off = 0, anaglyph, wiggle, leftEye, rightEye, sideBySide, crossed, squeezed };
-    constexpr int numStereoModes = 8;
-    inline constexpr const char* stereoNames[numStereoModes] = { "Mono", "Red / cyan", "Wiggle", "Left eye", "Right eye", "Side by side", "Cross-eyed", "3D TV" };
+    //   redBlue            the anaglyph for red and blue glasses: the right
+    //                      eye's picture in blue alone, and brighter, since
+    //                      blue is the dimmest colour to the eye. The green
+    //                      a blue glass would stop anyway is left out, so
+    //                      none of it can leak through the red one. What is
+    //                      on the screen plane is magenta. (Last in the
+    //                      list, so the numbers saved for the others hold.)
+    enum class Stereo { off = 0, anaglyph, wiggle, leftEye, rightEye, sideBySide, crossed, squeezed, redBlue };
+    constexpr int numStereoModes = 9;
+    inline constexpr const char* stereoNames[numStereoModes] = { "Mono", "Red / cyan", "Wiggle", "Left eye", "Right eye", "Side by side", "Cross-eyed", "3D TV", "Red / blue" };
 
     // How far apart the eyes are at a depth of 100%, in plane units: a
     // thirtieth of the distance to the screen, as a viewer's are.

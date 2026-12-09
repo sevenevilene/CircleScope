@@ -205,6 +205,11 @@ of its own in the same space:
     plane stays white, and the rest splits into a red and a cyan picture,
     further apart the further it is from there. The scene's own colours are
     given up for it: each eye's picture is only how bright it is.
+  - **Red / blue** (last in the list): the same for red and blue glasses.
+    The right eye's picture is in blue alone, and brighter, since blue is
+    the dimmest colour to the eye; the green a blue glass stops anyway is
+    left out, so none of it leaks through the red one. What is on the
+    screen's plane is magenta.
   - **Wiggle**: one picture that goes back and forth between the two eyes'
     some times a second (**Wiggle rate**, 8 to start with). The jump reads
     as depth with no glasses, on any screen, and the colours stay. What is
@@ -285,7 +290,7 @@ show one band of the same audio.
 
 Full screen is clean: no controls, labels or cursor. Keys: `Esc` exits,
 `M` mode, `L` layout, `C` colour, `G` guides, `T` test tone, `S` save an
-image, `V` save a volume.
+image, `V` save a volume, `X` save the slices.
 
 **Recording, freezing and stepping** are off until asked for, with keys in
 the scope (the editor's, clicked in first, or the full screen one). `R`
@@ -339,6 +344,24 @@ one in: run it in Blender's Scripting tab and it asks for the file (and
 adds File > Import > CircleScope volume (.nrrd) for the next one), then
 writes the field as an OpenVDB file beside the NRRD (grids `density` and `color`), imports that and gives it a
 glowing material.
+
+**Slices**: in the Field mode (not a spectrogram) **Slices** above 0 shows
+the field as a stack of flat cuts through that same block, in place of the
+volume or the planes, and they live with the sound like the rest. **Depth**,
+**Height** or **Width** is what they are cut along. **Centre** and **Range**
+spread them evenly through the block; the strip below moves each one by
+hand: drag a slice to cut it at another depth, double-click it to put it
+back, drag elsewhere to move them all, double-click there to put all back.
+The slice under the mouse is picked out on the screen. Where a slice is cut
+is apart from where it is shown: **Gap** at 100 % shows each where it was
+cut, more spreads them apart to see between them, 0 lays them all on one
+plane; **Stack evenly** shows them evenly spaced whatever depths they were
+cut at, like sheets in a stack. **Thickness** makes each a slab, the field
+averaged through it (at 100 % the slabs of an even stack meet), and
+**Opacity** is how much a slice hides those behind it. **Save slices** (or
+`X`) writes each one as a 2048-pixel PNG, with the field's colour and how
+solid it is as its alpha, to a folder in `Pictures/CircleScope`, with
+`stack.txt` saying where each was cut and where it is shown.
 
 ## CircleScope Wall
 

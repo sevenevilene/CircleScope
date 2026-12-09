@@ -46,6 +46,8 @@ struct ScopeParamSet
 // scope draws.
 struct ScopeSource : ScopeParamSet
 {
+    static constexpr int maxSliceNudges = 16;   // scope::maxSlices
+
     // 2^19 samples: ~11 s at 48 kHz, ~2.7 s at 192 kHz. An analyser reads
     // far less at a time; the rest is what can be scrubbed back through.
     static constexpr size_t ringSize = 1u << 19;
@@ -101,8 +103,16 @@ struct ScopeSource : ScopeParamSet
     // as a straight line: the stronger, the more visible.
     std::atomic<float> showCurve[scope::fieldCurvePoints];
 
+    // The field's slices (Slices.h): how far each has been moved by hand
+    // from its even place, in fractions of half the block's side; and the
+    // one the controls point at, to be picked out on the screen (-1: none).
+    std::atomic<float> sliceNudge[maxSliceNudges];
+    std::atomic<int> sliceSelected { -1 };
+
     ScopeSource()
     {
+        for (auto& nudge : sliceNudge)
+            nudge.store (0.0f);
         for (int i = 0; i < scope::fieldCurvePoints; ++i)
         {
             fieldCurve[i].store (0.15f + 0.7f * (float) i / (float) (scope::fieldCurvePoints - 1));

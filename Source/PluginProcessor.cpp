@@ -303,6 +303,12 @@ void CircleScopeProcessor::getStateInformation (juce::MemoryBlock& destData)
         show.add (juce::String (value.load(), 4));
     state.setProperty ("showCurve", show.joinIntoString (","), nullptr);
 
+    // And how far each of the field's slices has been moved by hand.
+    juce::StringArray nudges;
+    for (auto& value : source.sliceNudge)
+        nudges.add (juce::String (value.load(), 4));
+    state.setProperty ("sliceNudge", nudges.joinIntoString (","), nullptr);
+
     // The scene's colour scale: every instance saves a copy, and the one
     // changed last wins when they are loaded (ColourScale.h).
     state.setProperty ("colourScale", scope::SceneColours::get().read().toString(), nullptr);
@@ -340,6 +346,10 @@ void CircleScopeProcessor::setStateInformation (const void* data, int sizeInByte
             if (show.size() == scope::fieldCurvePoints)
                 for (int k = 0; k < scope::fieldCurvePoints; ++k)
                     source.showCurve[k].store (juce::jlimit (0.0f, 1.0f, show[k].getFloatValue()));
+
+            const auto nudges = juce::StringArray::fromTokens (apvts.state["sliceNudge"].toString(), ",", "");
+            for (int k = 0; k < ScopeSource::maxSliceNudges; ++k)
+                source.sliceNudge[k].store (k < nudges.size() ? juce::jlimit (-2.0f, 2.0f, nudges[k].getFloatValue()) : 0.0f);
 
             if (scope::ColourScale scale; scale.fromString (apvts.state["colourScale"].toString()))
                 scope::SceneColours::get().offer (scale, apvts.state["colourScaleChanged"].toString().getLargeIntValue());

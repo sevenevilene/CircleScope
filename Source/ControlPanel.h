@@ -95,6 +95,166 @@ private:
     float lastValue = 0.0f;
 };
 
+// The field's slices (Slices.h), from the back of the block at the left
+// to its front at the right. Above the middle is where each slice is cut,
+// below it where it is shown, and a line joins the two. Drag a slice to
+// cut it somewhere else; double-click it to put it back in its even
+// place. Drag anywhere else to move them all (Slice centre), and
+// double-click there to put every one back. The slice under the mouse is
+// picked out on the screen too.
+class SliceEditor : public juce::Component,
+                    public juce::SettableTooltipClient,
+                    private juce::Timer
+{
+public:
+    explicit SliceEditor (CircleScopeProcessor& p)
+        : source (p.source), centre (p.apvts.getParameter ("slicecentre"))
+    {
+        startTimerHz (20);
+    }
+
+    ~SliceEditor() override { source.sliceSelected.store (-1); }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto stack = current();
+        const auto area = getLocalBounds().toFloat();
+        const float mid = area.getCentreY();
+        g.setColour (juce::Colour (0xff0d0d10));
+        g.fillRoundedRectangle (area, 4.0f);
+
+        // The block, and the range the slices are spread over.
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.fillRect (xOf (-1.0f), mid, xOf (1.0f) - xOf (-1.0f), 1.0f);
+        g.setColour (juce::Colour (0xff7f77dd).withAlpha (0.12f));
+        const float from = xOf (juce::jlimit (-1.0f, 1.0f, stack.centre - stack.range));
+        const float to = xOf (juce::jlimit (-1.0f, 1.0f, stack.centre + stack.range));
+        g.fillRect (from, area.getY() + 3.0f, juce::jmax (1.0f, to - from), mid - area.getY() - 6.0f);
+
+        // What is shown may be spread past the block: that half is scaled to fit.
+        float furthest = 1.0f;
+        for (int i = 0; i < stack.count; ++i)
+            furthest = juce::jmax (furthest, std::abs (stack.shownAt (i, cutOf (stack, i))));
+
+        g.setFont (11.0f);
+        for (int i = 0; i < stack.count; ++i)
+        {
+            const float cut = cutOf (stack, i), shown = stack.shownAt (i, cut) / furthest;
+            const bool picked = i == hover || i == dragging;
+            const auto colour = picked ? juce::Colour (0xffb0aaff) : juce::Colour (0xff7f77dd);
+            g.setColour (colour.withAlpha (0.45f));
+            g.drawLine (xOf (cut), mid - 4.0f, xOf (shown), area.getBottom() - 6.0f, 1.0f);
+            g.setColour (colour);
+            g.fillRect (xOf (shown) - 1.0f, area.getBottom() - 10.0f, 2.0f, 8.0f);
+            g.fillRoundedRectangle (xOf (cut) - 6.0f, area.getY() + 6.0f, 12.0f, mid - area.getY() - 10.0f, 2.0f);
+            g.setColour (juce::Colours::black);
+            g.drawText (juce::String (i + 1), juce::Rectangle<float> (xOf (cut) - 8.0f, area.getY() + 6.0f, 16.0f, mid - area.getY() - 10.0f),
+                        juce::Justification::centred);
+        }
+
+        g.setColour (juce::Colours::white.withAlpha (0.4f));
+        const auto text = getLocalBounds().reduced (5, 2);
+        g.drawText (stack.count == 0 ? juce::String ("Slices: turn them up") : juce::String ("cut at"), text, juce::Justification::topLeft);
+        g.drawText ("shown at" + (furthest > 1.001f ? " (x" + juce::String (furthest, 1) + ")" : juce::String()), text, juce::Justification::bottomLeft);
+        g.drawText ("back  to  front", text, juce::Justification::topRight);
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override { pick (sliceAt (e.position.x)); }
+    void mouseExit (const juce::MouseEvent&) override { if (dragging < 0) pick (-1); }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        dragging = sliceAt (e.position.x);
+        pick (dragging);
+        if (dragging < 0 && centre != nullptr)
+        {
+            movingAll = true;
+            startCentre = current().centre;
+            centre->beginChangeGesture();
+        }
+        mouseDrag (e);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        const auto stack = current();
+        if (dragging >= 0 && dragging < stack.count)
+        {
+            const float at = juce::jlimit (-1.0f, 1.0f, placeOf (e.position.x));
+            source.sliceNudge[dragging].store (juce::jlimit (-2.0f, 2.0f, at - (stack.centre + stack.range * stack.evenPlace (dragging))));
+        }
+        else if (movingAll)
+        {
+            const float moved = placeOf (e.position.x) - placeOf (e.mouseDownPosition.x);
+            centre->setValueNotifyingHost (centre->convertTo0to1 (juce::jlimit (-100.0f, 100.0f, (startCentre + moved) * 100.0f)));
+        }
+        repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (movingAll)
+            centre->endChangeGesture();
+        movingAll = false;
+        dragging = -1;
+        pick (contains (e.getPosition()) ? sliceAt (e.position.x) : -1);
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        const int i = sliceAt (e.position.x);
+        for (int k = 0; k < ScopeSource::maxSliceNudges; ++k)
+            if (i < 0 || k == i)
+                source.sliceNudge[k].store (0.0f);
+        repaint();
+    }
+
+private:
+    scope::SliceStack current() const { return scope::sliceStackOf ([this] (int index) { return source.get (index); }); }
+    float cutOf (const scope::SliceStack& stack, int i) const { return stack.cutAt (i, source.sliceNudge[i].load()); }
+
+    float xOf (float place) const { return 24.0f + (place + 1.0f) * 0.5f * ((float) getWidth() - 48.0f); }
+    float placeOf (float x) const { return (x - 24.0f) / juce::jmax (1.0f, (float) getWidth() - 48.0f) * 2.0f - 1.0f; }
+
+    // The slice whose handle is nearest x, if one is near enough; the
+    // nearest in the stack's order when two are on top of each other.
+    int sliceAt (float x) const
+    {
+        const auto stack = current();
+        int best = -1;
+        float bestAway = 8.0f;
+        for (int i = 0; i < stack.count; ++i)
+        {
+            const float away = std::abs (xOf (cutOf (stack, i)) - x);
+            if (away < bestAway)
+            {
+                best = i;
+                bestAway = away;
+            }
+        }
+        return best;
+    }
+
+    void pick (int i)
+    {
+        hover = i;
+        source.sliceSelected.store (i);
+        repaint();
+    }
+
+    void timerCallback() override
+    {
+        if (isShowing())
+            repaint();
+    }
+
+    ScopeSource& source;
+    juce::RangedAudioParameter* centre;
+    int hover = -1, dragging = -1;
+    bool movingAll = false;
+    float startCentre = 0.0f;
+};
+
 // All parameter controls, attached to the processor's parameters.
 class ControlPanel : public juce::Component,
                      private juce::Timer
@@ -146,6 +306,7 @@ public:
         for (juce::Component* c : std::initializer_list<juce::Component*> { &modeBox, &colourBox, &layoutBox, &guidesButton, &testButton, &invertButton,
                                                                             &swingLabel, &swingMotionBox, &swingSyncButton,
                                                                             &planeLabel, &planeBox, &sumButton, &fieldLockButton, &fieldVolumeButton, &fieldInterfereButton, &fieldShapeBox, &fieldEqButton, &fieldCurve, &fadeCurve, &showCurve, &coloursLabel, &colourScale,
+                                                                            &sliceAxisBox, &sliceEvenButton, &saveSlicesButton, &sliceEditor,
                                                                             &blendLabel, &blendBox, &layerLabel, &layerBox,
                                                                             &streamLabel, &divideButton, &streamStatus })
             addAndMakeVisible (c);
@@ -224,6 +385,30 @@ public:
         for (auto* ls : { &planeRotX, &planeRotY, &planeRotZ, &viewYaw, &viewPitch, &viewRoll })
             ls->slider.setDoubleClickReturnValue (true, 0.0);
 
+        setUp (slices, "slices", "Slices", "");
+        slices.slider.setTooltip ("Field mode: show the field as a stack of flat slices cut through it, instead of as a volume or on the planes. 0 is off. Drag the slices in the strip below to cut each one at its own depth");
+        setUp (sliceCentre, "slicecentre", "Centre", " %");
+        sliceCentre.slider.setTooltip ("Slices: the depth the slices are spread about. 0 is the centre of the block, -100 its back and 100 its front");
+        sliceCentre.slider.setDoubleClickReturnValue (true, 0.0);
+        setUp (sliceRange, "slicerange", "Range", " %");
+        sliceRange.slider.setTooltip ("Slices: how far either side of the centre they are spread. 100 % reaches the back and the front of the block; 0 cuts them all at one depth");
+        setUp (sliceGap, "slicegap", "Gap", " %");
+        sliceGap.slider.setTooltip ("Slices: where they are shown, apart from where they were cut. 100 % shows each where it was cut; more spreads them apart so you can see between them, less pushes them together, and 0 lays them all on one plane");
+        sliceGap.slider.setDoubleClickReturnValue (true, 100.0);
+        setUp (sliceThickness, "slicethickness", "Thickness", " %");
+        sliceThickness.slider.setTooltip ("Slices: 0 is a flat cut. More makes each one a slab, the field averaged through that much depth; at 100 % the slabs of an even stack meet, so together they hold all of the block");
+        setUp (sliceOpacity, "sliceopacity", "Opacity", " %");
+        sliceOpacity.slider.setTooltip ("Slices: how much each hides the ones behind it where its field is solid. 0 adds them all up as light");
+        sliceAxisBox.addItemList (juce::StringArray::fromTokens (scope::paramTable[scope::pSliceAxis].choices, "|", ""), 1);
+        sliceAxisBox.setTooltip ("Slices: what they are cut along. Depth stacks them towards you, Height one above another like floors, Width side by side");
+        sliceEvenButton.setTooltip ("Slices: show them evenly spaced, like sheets in a stack, whatever depths they were cut at");
+        saveSlicesButton.setTooltip ("Save every slice as a PNG, with the field's colour and how solid it is as its alpha, and a stack.txt of where each was cut and shown, in Pictures/CircleScope (also X on the scope)");
+        saveSlicesButton.onClick = [this] { if (onSaveSlices) onSaveSlices(); };
+        sliceEditor.setTooltip ("Slices: the block from its back (left) to its front (right). Above, where each slice is cut: drag one to move it, double-click it to put it back. Drag elsewhere to move them all, double-click there to put all back. Below, where each is shown");
+        slices.slider.onValueChange = [this] { updateVisibility(); };
+        sliceAxisAttachment = std::make_unique<ComboAttachment> (apvts, "sliceaxis", sliceAxisBox);
+        sliceEvenAttachment = std::make_unique<ButtonAttachment> (apvts, "sliceeven", sliceEvenButton);
+
         modeAttachment = std::make_unique<ComboAttachment> (apvts, "mode", modeBox);
         planeAttachment = std::make_unique<ComboAttachment> (apvts, "plane", planeBox);
         colourAttachment = std::make_unique<ComboAttachment> (apvts, "colour", colourBox);
@@ -260,12 +445,17 @@ public:
 
     int getPreferredHeight() const
     {
+        // Slices take the place of the volume's lens, and have a row, or
+        // three and their strip when they are on.
+        const bool space = showsField && ! showsSpectrum;
         const int fieldRows = ! showsField ? 0 : showsSpectrum ? 1 : showsShells ? 2 : showsByPitch ? 4 : 5;
-        const int curves = ! showsField ? 0 : (showsSpectrum || showsShells || showsByPitch) ? 1 : showsCurve ? 3 : 2;
-        return 12 + rowHeight * (9 + (showsSwing ? 1 : 0) + fieldRows) + curves * curveHeight;
+        const int sliceRows = ! space ? 0 : showsSlices ? 2 : 1;
+        const int curves = (! showsField ? 0 : (showsSpectrum || showsShells || showsByPitch) ? 1 : showsCurve ? 3 : 2) + (space && showsSlices ? 1 : 0);
+        return 12 + rowHeight * (9 + (showsSwing ? 1 : 0) + fieldRows + sliceRows) + curves * curveHeight;
     }
 
     std::function<void()> onHeightChanged;
+    std::function<void()> onSaveSlices;   // the Save slices button
 
     void paint (juce::Graphics& g) override
     {
@@ -408,7 +598,27 @@ public:
             showCurve.setBounds (controls.removeFromTop (curveHeight).reduced (4, 3));
 
         if (showsField && ! showsSpectrum)
-            placeRow (nextRow(), { &fieldFocus, &fieldAperture });
+        {
+            // The slices, then their settings and strip when they are on,
+            // in place of the volume's lens, which they have no use for.
+            auto sliceRow = nextRow();
+            placeRow (sliceRow, { &slices });
+            auto how = thirdOf (sliceRow, 1);
+            sliceAxisBox.setBounds (how.removeFromLeft (100).reduced (4, 0));
+            sliceEvenButton.setBounds (how.reduced (4, 0));
+            saveSlicesButton.setBounds (thirdOf (sliceRow, 2).removeFromLeft (120).reduced (4, 0));
+
+            if (showsSlices)
+            {
+                placeRow (nextRow(), { &sliceCentre, &sliceRange, &sliceGap });
+                placeRow (nextRow(), { &sliceThickness, &sliceOpacity });
+                sliceEditor.setBounds (controls.removeFromTop (curveHeight).reduced (4, 3));
+            }
+            else
+            {
+                placeRow (nextRow(), { &fieldFocus, &fieldAperture });
+            }
+        }
 
         if (showsWaves)
         {
@@ -475,7 +685,8 @@ private:
         const bool byPitch = field && fieldShapeBox.getSelectedId() == 5;
         const bool free = waves && ! byPitch;
         const bool curve = free && fieldEqButton.getToggleState();
-        const int state = (int) mode + (curve ? 16 : 0) + (spectrum ? 32 : 0) + (shells ? 64 : 0) + (byPitch ? 128 : 0);
+        const bool sliced = space && slices.slider.getValue() > 0.5;
+        const int state = (int) mode + (curve ? 16 : 0) + (spectrum ? 32 : 0) + (shells ? 64 : 0) + (byPitch ? 128 : 0) + (sliced ? 256 : 0);
         if (state == shownState)
             return;
         shownState = state;
@@ -485,6 +696,7 @@ private:
         showsSpectrum = spectrum;
         showsShells = shells;
         showsByPitch = byPitch;
+        showsSlices = sliced;
 
         auto show = [] (bool visible, std::initializer_list<juce::Component*> components)
         {
@@ -498,7 +710,10 @@ private:
         show (field, { &fieldShapeBox, &showCurve });
         show (spectrum, { &fieldSpan.label, &fieldSpan.slider });
         show (space, { &fieldVolumeButton, &fieldDensity.label, &fieldDensity.slider,
-                       &fieldFocus.label, &fieldFocus.slider, &fieldAperture.label, &fieldAperture.slider });
+                       &slices.label, &slices.slider, &sliceAxisBox, &sliceEvenButton, &saveSlicesButton });
+        show (space && ! sliced, { &fieldFocus.label, &fieldFocus.slider, &fieldAperture.label, &fieldAperture.slider });
+        show (sliced, { &sliceCentre.label, &sliceCentre.slider, &sliceRange.label, &sliceRange.slider, &sliceGap.label, &sliceGap.slider,
+                        &sliceThickness.label, &sliceThickness.slider, &sliceOpacity.label, &sliceOpacity.slider, &sliceEditor });
         fieldFade.label.setText (byPitch ? "Size" : "Field fade", juce::dontSendNotification);
         fieldFade.slider.setTooltip (byPitch ? "Pitch dots: how far from this instance's position the highest pitch lies, where the field ends. 50 % is the edge of the picture's square, 100 % twice that"
                                              : "Field mode: how near to this instance's position its field ends. At 100 % it is gone at the edge of the picture's square. How it fades on the way there is the curve below");
@@ -520,7 +735,13 @@ private:
         swingRate.slider.setEnabled (! swingSyncButton.getToggleState());
         fieldSpeed.slider.setEnabled (fieldLockButton.getToggleState());
         fieldEqWidth.slider.setEnabled (fieldEqButton.getToggleState());
-        fieldDensity.slider.setEnabled (fieldVolumeButton.getToggleState());
+        // Slices are drawn in place of the volume.
+        const bool sliced = slices.slider.getValue() > 0.5;
+        fieldVolumeButton.setEnabled (! sliced);
+        fieldDensity.slider.setEnabled (fieldVolumeButton.getToggleState() && ! sliced);
+        sliceEvenButton.setEnabled (sliced);
+        sliceAxisBox.setEnabled (sliced);
+        saveSlicesButton.setEnabled (sliced);
         fieldAperture.slider.setEnabled (fieldVolumeButton.getToggleState());
         fieldFocus.slider.setEnabled (fieldVolumeButton.getToggleState() && fieldAperture.slider.getValue() > 0.0);
 
@@ -574,11 +795,14 @@ private:
     juce::Component* trailingComponent;
     const bool isTranslucent;
     int shownState = -1;                             // the mode, the field's shape, and whether the EQ's curve shows
-    bool showsSwing = false, showsField = false, showsCurve = false, showsSpectrum = false, showsShells = false, showsByPitch = false;
+    bool showsSwing = false, showsField = false, showsCurve = false, showsSpectrum = false, showsShells = false, showsByPitch = false, showsSlices = false;
 
-    juce::ComboBox modeBox, colourBox, layoutBox, blendBox, layerBox, swingMotionBox, planeBox, fieldShapeBox;
+    juce::ComboBox modeBox, colourBox, layoutBox, blendBox, layerBox, swingMotionBox, planeBox, fieldShapeBox, sliceAxisBox;
     juce::ToggleButton guidesButton { "Guides" }, testButton { "Test tone" }, invertButton { "Invert" }, divideButton { "Divide" },
-                       swingSyncButton { "Once per window" }, fieldLockButton { "Lock to wave" }, fieldVolumeButton { "Volume" }, fieldInterfereButton { "Interfere" }, fieldEqButton { "EQ by distance" };
+                       swingSyncButton { "Once per window" }, fieldLockButton { "Lock to wave" }, fieldVolumeButton { "Volume" }, fieldInterfereButton { "Interfere" }, fieldEqButton { "EQ by distance" },
+                       sliceEvenButton { "Stack evenly" };
+    juce::TextButton saveSlicesButton { "Save slices" };
+    SliceEditor sliceEditor { processor };
     // An octave apart, 20 Hz at the bottom.
     FieldCurveEditor fieldCurve { processor.source.fieldCurve, juce::roundToInt ((float) scope::fieldBands * scope::fieldBandOctaves), "20 kHz", "20 Hz, at the centre", "far out" };
     FieldCurveEditor showCurve { processor.source.showCurve, 4, "Seen: fully", "not, where the wave is still", "where it swings most" };
@@ -590,10 +814,11 @@ private:
 
     LabelledSlider window, delay, afterglow, brightness, contrast, blur, lowCut, highCut, swingRate,
                    planeRotX, planeRotY, planeRotZ, viewYaw, viewPitch, viewRoll,
-                   posX, posY, posZ, fieldFade, fieldSpeed, fieldDensity, fieldEqWidth, fieldFocus, fieldAperture, fieldPolarity, fieldSaturation, fieldSpan, alpha;
+                   posX, posY, posZ, fieldFade, fieldSpeed, fieldDensity, fieldEqWidth, fieldFocus, fieldAperture, fieldPolarity, fieldSaturation, fieldSpan, alpha,
+                   slices, sliceCentre, sliceRange, sliceGap, sliceThickness, sliceOpacity;
 
-    std::unique_ptr<ComboAttachment> modeAttachment, colourAttachment, layoutAttachment, blendAttachment, layerAttachment, swingMotionAttachment, planeAttachment, fieldShapeAttachment;
-    std::unique_ptr<ButtonAttachment> guidesAttachment, testAttachment, invertAttachment, divideAttachment, swingSyncAttachment, fieldLockAttachment, fieldVolumeAttachment, fieldInterfereAttachment, fieldEqAttachment;
+    std::unique_ptr<ComboAttachment> modeAttachment, colourAttachment, layoutAttachment, blendAttachment, layerAttachment, swingMotionAttachment, planeAttachment, fieldShapeAttachment, sliceAxisAttachment;
+    std::unique_ptr<ButtonAttachment> guidesAttachment, testAttachment, invertAttachment, divideAttachment, swingSyncAttachment, fieldLockAttachment, fieldVolumeAttachment, fieldInterfereAttachment, fieldEqAttachment, sliceEvenAttachment;
     std::array<std::unique_ptr<ButtonAttachment>, net::maxStreams> streamAttachments;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ControlPanel)
