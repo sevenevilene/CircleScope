@@ -95,6 +95,38 @@ target_link_libraries(CircleScopeControl
         juce::juce_recommended_warning_flags)
 
 #===============================================================================
+# Viewer: opens a recipe (a drawing's sound and settings, Source/Recipe.h)
+# and draws it again live, with the plugin's own editor and no audio in.
+juce_add_gui_app(CircleScopeViewer
+    PRODUCT_NAME "CircleScope Viewer"
+    COMPANY_NAME "CircleScope"
+    BUNDLE_ID "com.circlescope.viewer"
+    DOCUMENT_EXTENSIONS circlescope
+    PLIST_TO_MERGE "${CIRCLESCOPE_PLIST}")
+
+target_sources(CircleScopeViewer PRIVATE
+    Source/Viewer/ViewerMain.cpp
+    Source/Recipe.cpp
+    Source/PluginProcessor.cpp
+    Source/PluginEditor.cpp
+    Source/ScopeComponent.cpp
+    Source/CurveAnalyser.cpp)
+
+target_compile_definitions(CircleScopeViewer PRIVATE
+    ${CIRCLESCOPE_DEFINITIONS}
+    JucePlugin_Name="CircleScope")
+
+target_link_libraries(CircleScopeViewer
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+        juce::juce_opengl
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+#===============================================================================
 # The plugin. AU only exists on macOS.
 if(APPLE)
     set(CIRCLESCOPE_FORMATS AU VST3 Standalone)
@@ -120,6 +152,7 @@ juce_add_plugin(CircleScope
     COPY_PLUGIN_AFTER_BUILD TRUE)
 
 target_sources(CircleScope PRIVATE
+    Source/Recipe.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/ScopeComponent.cpp

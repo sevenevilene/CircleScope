@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Recipe.h"
 
 CircleScopeEditor::CircleScopeEditor (CircleScopeProcessor& p)
     : AudioProcessorEditor (p),
@@ -30,17 +31,19 @@ CircleScopeEditor::CircleScopeEditor (CircleScopeProcessor& p)
     scope.onImageSaved = [this] (const juce::File& file, bool saved)
     {
         const bool volume = file.hasFileExtension ("nrrd"), slices = file.getFileName().endsWith (" slices");
-        savedLabel.setText (saved ? "Saved " + file.getFileName() + " in Pictures/CircleScope"
-                                  : volume ? "No volume saved: that takes a field (not a spectrogram)"
-                                  : slices ? "No slices saved: that takes a field in space with Slices turned up" : "Could not save the image",
-                            juce::dontSendNotification);
-        savedLabel.setVisible (true);
-        savedShownMs = juce::Time::getMillisecondCounterHiRes();
+        showMessage (saved ? "Saved " + file.getFileName() + " in Pictures/CircleScope"
+                           : volume ? "No volume saved: that takes a field (not a spectrogram)"
+                           : slices ? "No slices saved: that takes a field in space with Slices turned up" : "Could not save the image");
     };
     scrubber.onChange = [this] { showScrubState(); };
     scope.setFineWhen ([this] { const auto& s = scopeProcessor.source; return s.frozen.load() || s.held.load() > 0; });   // standing still, it has the time
     controls.onHeightChanged = [this] { resized(); };
     controls.onSaveSlices = [this] { scope.saveSlices (ScopeComponent::newImageFile (" slices")); };
+
+    scope.addAndMakeVisible (recipeButton);
+    recipeButton.setTooltip ("Save the drawing as a recipe: the sound of the moment shown (frozen and stepped to, or now) and every setting of this instance and those summed with it, in Pictures/CircleScope. CircleScope Viewer opens it and draws it again live, still moving with Lock to wave on");
+    recipeButton.setColour (juce::TextButton::buttonColourId, juce::Colours::black.withAlpha (0.5f));
+    recipeButton.onClick = [this] { saveRecipe(); };
 
     fullScreenButton.setTooltip ("Full screen (or double-click the scope). Esc exits.");
     fullScreenButton.onClick = [this] { toggleFullScreen(); };
@@ -99,6 +102,36 @@ bool CircleScopeEditor::keyPressed (const juce::KeyPress& key)
     return true;
 }
 
+void CircleScopeEditor::showMessage (const juce::String& text)
+{
+    savedLabel.setText (text, juce::dontSendNotification);
+    savedLabel.setVisible (true);
+    savedShownMs = juce::Time::getMillisecondCounterHiRes();
+}
+
+// The sound and settings are taken now, on the message thread, so they are
+// of the moment shown; the file is written on another thread.
+void CircleScopeEditor::saveRecipe (juce::File file)
+{
+    if (file == juce::File())
+        file = ScopeComponent::newImageFile (recipe::extension);
+
+    auto made = std::make_shared<recipe::Recipe> (recipe::capture (scopeProcessor));
+    juce::Component::SafePointer<CircleScopeEditor> safeThis (this);
+    juce::Thread::launch ([safeThis, made, file]
+    {
+        const bool saved = recipe::write (*made, file);
+        const auto parts = made->parts.size();
+        juce::MessageManager::callAsync ([safeThis, saved, file, parts]
+        {
+            if (safeThis != nullptr)
+                safeThis->showMessage (! saved ? "Could not save the recipe"
+                                               : "Saved " + file.getFileName() + (parts > 1 ? ", with " + juce::String ((int) parts - 1) + " summed" : juce::String())
+                                                     + " in " + file.getParentDirectory().getFileName());
+        });
+    });
+}
+
 CircleScopeEditor::~CircleScopeEditor()
 {
     stopTimer();
@@ -142,4 +175,5 @@ void CircleScopeEditor::resized()
     cameraPad.setTopLeftPosition (8, scope.getHeight() - CameraPad::height - 8);
     scrubLabel.setBounds ((scope.getWidth() - 260) / 2, 10, 260, 22);
     savedLabel.setBounds ((scope.getWidth() - 520) / 2, 38, 520, 22);
+    recipeButton.setBounds (scope.getWidth() - 108, 8, 100, 24);
 }

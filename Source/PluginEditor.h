@@ -18,6 +18,13 @@ public:
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
 
+    // Saves the drawing as a recipe (Recipe.h): to a file of the user's
+    // Pictures/CircleScope named by the time, or to the one given.
+    void saveRecipe (juce::File file = {});
+
+    // Says something over the scope for a few seconds.
+    void showMessage (const juce::String&);
+
 private:
     void toggleFullScreen();
     void timerCallback() override;
@@ -31,6 +38,7 @@ private:
     juce::Label scrubLabel;                         // recording, or frozen and how far back, at the scope's top
     CameraPad cameraPad;                            // in the scope's lower left corner
     juce::TextButton fullScreenButton { "Full screen" };
+    juce::TextButton recipeButton { "Save recipe" };   // in the scope's upper right corner
     ControlPanel controls;
     std::unique_ptr<FullScreenWindow> fullScreen;   // declared last: destroyed first
 

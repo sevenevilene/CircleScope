@@ -274,7 +274,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j8
 ```
 
-This builds the plugin, `CircleScope Wall`, `CircleScopeNode` and `CircleScope Control`. The build copies the AU to `~/Library/Audio/Plug-Ins/Components` and the VST3
+This builds the plugin, `CircleScope Viewer`, `CircleScope Wall`, `CircleScopeNode` and `CircleScope Control`. The build copies the AU to `~/Library/Audio/Plug-Ins/Components` and the VST3
 to `~/Library/Audio/Plug-Ins/VST3`. To validate the AU: `auval -v aufx Crc1 Cscp`.
 
 ## Controlling it
@@ -362,6 +362,22 @@ averaged through it (at 100 % the slabs of an even stack meet), and
 `X`) writes each one as a 2048-pixel PNG, with the field's colour and how
 solid it is as its alpha, to a folder in `Pictures/CircleScope`, with
 `stack.txt` saying where each was cut and where it is shown.
+
+**Recipes**: **Save recipe**, in the scope's upper right corner, saves the
+drawing as what makes it rather than as pixels: the sound of the moment
+shown (frozen and stepped to, or now) and every setting of the instance
+and of those summed with it, curves, slices and colour scale included, as
+a `.circlescope` file in `Pictures/CircleScope`. It is small: about 0.7 s of
+sound per instance, which is all the analyser reads. It is a zip of
+`recipe.xml` (the settings, as the plugin keeps them in a session) and a
+32-bit float WAV per instance.
+
+**CircleScope Viewer** opens a recipe (double-click it, drop it on the
+window, or File > Open) and draws it again with the plugin's own editor
+and no audio coming in: live, at any size, with everything in the controls
+still to change. With Lock to wave on it goes on moving as it did. S, V
+and X save images, volumes and slices as in the plugin, Save recipe saves
+it again as changed, and File > Save Recipe As saves it where you choose.
 
 ## CircleScope Wall
 
@@ -486,6 +502,9 @@ render to: add `video=HDMI-A-1:1920x1080@60D` to `/boot/firmware/cmdline.txt`.
 - `Source/ScopeComponent.*`: draws frames: OpenGL rendering (lines, the field shaders), layers, wall regions, previews
 - `Source/InstanceRegistry.h`: the instances in one host, for Sum with
 - `Source/PluginProcessor.*`, `PluginEditor.*`, `ControlPanel.h`, `FullScreenWindow.h`: the plugin
+- `Source/Slices.h`: the field as a stack of slices: where each is cut and shown
+- `Source/Recipe.*`: a drawing as its sound and settings, saved and read back
+- `Source/Viewer/ViewerMain.cpp`: the viewer, which draws a recipe again with the plugin's editor
 - `Source/NetProtocol.h`, `NetSender.h`, `NetReceiver.h`: wire format, the plugin's sender, the receiver of walls and nodes
 - `Source/Wall/WallMain.cpp`: the wall
 - `Source/Shapes.h`: the wall's shapes made of sine waves
