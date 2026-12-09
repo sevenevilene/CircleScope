@@ -632,8 +632,8 @@ namespace
     // the slice was cut, which is not where it is shown unless the gap is
     // 100 %. Its light is added in front of what is behind it, which it
     // hides by how solid the field is and the opacity: the slices are
-    // drawn from the back. Its edge is a thin line, so that an empty
-    // slice still shows where it is.
+    // drawn from the back. Its edge is a thin line (with Guides on), so
+    // that an empty slice still shows where it is.
     const juce::String sliceFragmentShader = cutCommon + R"(
         uniform vec3 cutShift;    // from where the slice is shown to where it was cut
         uniform float opacity;
@@ -1660,6 +1660,9 @@ void ScopeComponent::LayerRenderer::drawSlices (const PanelPlacement& p, const s
     owner.vertices.insert (owner.vertices.end(), { v (-1, -1), v (1, -1), v (1, 1), v (-1, -1), v (1, 1), v (-1, 1) });
     const auto position = glGetAttribLocation (shader.getProgramID(), "position");
 
+    // Their frames are guides: shown with the layer's Guides on. The one
+    // the controls point at is picked out either way.
+    const bool guides = feed.params.get (scope::pGuides) > 0.5f;
     for (int n = 0; n < count; ++n)
     {
         const auto& slice = order[(size_t) n];
@@ -1668,8 +1671,10 @@ void ScopeComponent::LayerRenderer::drawSlices (const PanelPlacement& p, const s
         shader.setUniform ("cutShift", along.x * shift, along.y * shift, along.z * shift);
         if (slice.index == frame->sliceSelected)
             shader.setUniform ("rim", 0.5f, 0.47f, 0.87f);
-        else
+        else if (guides)
             shader.setUniform ("rim", 0.09f, 0.09f, 0.1f);
+        else
+            shader.setUniform ("rim", 0.0f, 0.0f, 0.0f);
         owner.drawVertices (owner.vertices, position, -1);
     }
     bindTexture (0, 0);
