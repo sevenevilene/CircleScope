@@ -48,20 +48,22 @@ public:
         if (! shown)
             return;
 
-        const auto line = juce::Colours::white.withAlpha (0.55f);
-        const auto solid = juce::Colours::white.withAlpha (0.75f);
+        // White on the usual dark picture, black on an inverted (light) one.
+        const auto ink = light ? juce::Colours::black : juce::Colours::white;
+        const auto line = ink.withAlpha (0.55f);
+        const auto solid = ink.withAlpha (0.75f);
 
         for (int i = 0; i < 2; ++i)
         {
             const auto centre = stickCentre (i);
             const auto ring = juce::Rectangle<float> (stickRadius * 2.0f, stickRadius * 2.0f).withCentre (centre);
-            g.setColour (juce::Colours::white.withAlpha (0.06f));
+            g.setColour (ink.withAlpha (0.06f));
             g.fillEllipse (ring);
             g.setColour (line);
             g.drawEllipse (ring, 1.0f);
 
             const auto& v = i == 0 ? orbit : look;
-            g.setColour (held == i ? juce::Colours::white : solid);
+            g.setColour (held == i ? ink : solid);
             g.fillEllipse (juce::Rectangle<float> (18.0f, 18.0f).withCentre (centre + juce::Point<float> (v.x, -v.y) * stickThrow));
         }
 
@@ -78,14 +80,14 @@ public:
 
             juce::Path head;
             head.addTriangle (tip + unit * (size * 1.3f), tip + across * (size * 0.8f), tip - across * (size * 0.8f));
-            g.setColour (held == firstArrow + i ? juce::Colours::white : solid);
+            g.setColour (held == firstArrow + i ? ink : solid);
             g.fillPath (head);
         }
 
         g.setFont (12.0f);
         for (const auto& [area, name] : { std::pair { viewArea, "View" }, std::pair { resetArea, "Reset" } })
         {
-            g.setColour (juce::Colours::white.withAlpha (0.06f));
+            g.setColour (ink.withAlpha (0.06f));
             g.fillRoundedRectangle (area, 6.0f);
             g.setColour (line);
             g.drawRoundedRectangle (area, 6.0f, 1.0f);
@@ -93,7 +95,7 @@ public:
             g.drawText (name, area, juce::Justification::centred);
         }
 
-        g.setColour (juce::Colours::white.withAlpha (0.7f));
+        g.setColour (ink.withAlpha (0.7f));
         g.setFont (11.0f);
         const char* names[] { "Orbit", "Look", "Move" };
         const float centres[] { stickCentre (0).x, stickCentre (1).x, arrowCentre.x };
@@ -164,6 +166,10 @@ public:
     // Where this instance keeps the stereo setting of its scopes: a
     // scope::Stereo, a depth in percent and Wiggle's changes of eye a
     // second. They must outlive the pad.
+    // Says whether the picture behind the pad is light (inverted), so the
+    // pad draws in black rather than white.
+    std::function<bool()> isPictureLight;
+
     void setStereoSettings (std::atomic<int>* mode, std::atomic<int>* depth, std::atomic<int>* rate)
     {
         stereoRate = rate;
@@ -305,9 +311,11 @@ private:
         // Only there while the mouse is over the scope, or it is in use.
         const auto* parent = getParentComponent();
         const bool show = held >= 0 || (parent != nullptr && parent->isMouseOver (true));
-        if (show != shown)
+        const bool lightNow = isPictureLight != nullptr && isPictureLight();
+        if (show != shown || lightNow != light)
         {
             shown = show;
+            light = lightNow;
             repaint();
         }
 
@@ -378,7 +386,7 @@ private:
     double value[numValues] {};
     juce::Point<float> orbit, look;                      // the sticks: x right, y up, -1..1
     int held = -1;
-    bool shown = false;
+    bool shown = false, light = false;
     double lastMs = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CameraPad)

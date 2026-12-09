@@ -11,6 +11,7 @@ CircleScopeEditor::CircleScopeEditor (CircleScopeProcessor& p)
     addAndMakeVisible (scope);
     scope.addAndMakeVisible (cameraPad);
     cameraPad.setStereoSettings (&p.stereoMode, &p.stereoDepth, &p.stereoRate);
+    cameraPad.isPictureLight = [this] { return scope.isInverted(); };
     addAndMakeVisible (controls);
 
     for (auto* label : { &scrubLabel, &savedLabel })

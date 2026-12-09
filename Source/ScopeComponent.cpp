@@ -960,8 +960,12 @@ juce::Rectangle<int> ScopeComponent::panelBounds (Layout layout, int panel, int 
 void ScopeComponent::timerCallback()
 {
     const int layout = drawnLayout.load();
-    if (shownLayout.exchange (layout) != layout)
+    const bool inverted = pictureInverted.load();
+    if (shownLayout.exchange (layout) != layout || inverted != shownInverted)
+    {
+        shownInverted = inverted;
         repaint();
+    }
 }
 
 void ScopeComponent::resized()
@@ -988,7 +992,7 @@ void ScopeComponent::paint (juce::Graphics& g)
 
     if (layout == Layout::sideBySide)
     {
-        g.setColour (juce::Colours::white.withAlpha (0.45f));
+        g.setColour ((shownInverted ? juce::Colours::black : juce::Colours::white).withAlpha (0.45f));
         const auto half = getLocalBounds().withWidth (getWidth() / 2).reduced (12);
         g.drawText ("L", half, juce::Justification::topLeft);
         g.drawText ("R", half.translated (getWidth() / 2, 0), juce::Justification::topLeft);
@@ -1018,7 +1022,7 @@ void ScopeComponent::paint (juce::Graphics& g)
                     juce::Justification::centred);
     };
 
-    g.setColour (juce::Colours::white.withAlpha (0.45f));
+    g.setColour ((shownInverted ? juce::Colours::black : juce::Colours::white).withAlpha (0.45f));
     g.setFont (13.0f);
     label ("M", 0.0f, 0.97f);
     label ("S", 0.96f, 0.05f);
@@ -2291,6 +2295,7 @@ void ScopeComponent::drawScene (GLuint screenFbo, int w, int h, float scale, dou
 
     }
 
+    pictureInverted.store (inverted);
     eyeX = 0.0f;
     squeeze = 1.0f;
     layers.erase (std::remove_if (layers.begin(), layers.end(), [] (const auto& layer) { return ! layer->seen; }), layers.end());

@@ -119,6 +119,8 @@ public:
     std::function<void (const juce::File&, bool saved)> onImageSaved;
 
     float getFramesPerSecond() const noexcept { return framesPerSecond.load(); }
+    // Whether the last frame was shown as its negative (Invert), so mostly light.
+    bool isInverted() const noexcept { return pictureInverted.load(); }
     juce::String getRendererName() const;
 
     void paint (juce::Graphics&) override;
@@ -223,6 +225,8 @@ private:
     double lastFrameMs = 0.0, lastPreviewMs = 0.0, fpsWindowStartMs = 0.0;
     int framesInWindow = 0;
     std::atomic<float> framesPerSecond { 0.0f };
+    std::atomic<bool> pictureInverted { false };
+    bool shownInverted = false;                      // what the labels were painted for
 
     juce::SpinLock imageLock;
     juce::File imageWanted, volumeWanted, slicesWanted;   // where to save the next frame, or its field as a volume or as slices, if anywhere

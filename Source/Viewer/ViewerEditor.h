@@ -37,6 +37,7 @@ public:
         addAndMakeVisible (scope);
         scope.addAndMakeVisible (cameraPad);
         cameraPad.setStereoSettings (&p.stereoMode, &p.stereoDepth, &p.stereoRate);
+        cameraPad.isPictureLight = [this] { return scope.isInverted(); };
         scope.setWantsKeyboardFocus (true);
         scope.setFineWhen ([this] { const auto& s = scopeProcessor.source; return s.frozen.load() || s.held.load() > 0; });
         scope.onImageSaved = [this] (const juce::File& file, bool saved) { showMessage (CircleScopeEditor::savedMessage (file, saved)); };
