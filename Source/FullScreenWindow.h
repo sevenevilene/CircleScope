@@ -12,10 +12,9 @@
 // above ordinary ones, so this window sits a level above those (that of a
 // pop-up menu), or the editor would stay in view on top of it.
 //
-// Holding the mouse and moving it left and right scrubs (Scrubber.h).
-//
 // Keys:
-//   Esc / F   exit (so does a double-click)
+//   Esc       exit (so does a double-click)
+//   R, F and the arrows: recording, freezing and stepping (Scrubber.h)
 //   M         mode            L   layout          C   colour
 //   G         guides on/off   T   test tone       E   stereo: the eyes
 //   S         save the picture as a large image (ScopeComponent::saveImage)
@@ -37,6 +36,7 @@ public:
         showStereo();
 
         scope.onDoubleClick = [this] { requestExit(); };
+        scope.setFineWhen ([this] { const auto& s = processor.source; return s.frozen.load() || s.held.load() > 0; });
         scope.setMouseCursor (juce::MouseCursor::NoCursor);
         setMouseCursor (juce::MouseCursor::NoCursor);
 
@@ -71,9 +71,11 @@ public:
             return true;
         }
 
+        if (scrubber.keyPressed (key))
+            return true;
+
         switch (juce::CharacterFunctions::toLowerCase (key.getTextCharacter()))
         {
-            case 'f': requestExit(); return true;
             case 'm': processor.cycleParameter (scope::pMode); return true;
             case 'l': processor.cycleParameter (scope::pLayout); return true;
             case 'c': processor.cycleParameter (scope::pColour); return true;
@@ -99,7 +101,7 @@ private:
 
     CircleScopeProcessor& processor;
     ScopeComponent scope;
-    Scrubber scrubber { scope, processor.source };   // hold the mouse and move it: back and forth in the sound
+    Scrubber scrubber { scope, processor.source };   // recording, freezing and stepping through the sound
     std::function<void()> exitCallback;
     bool exiting = false;
 

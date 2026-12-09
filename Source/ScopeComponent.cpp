@@ -130,6 +130,10 @@ namespace
         uniform float curve[16];      // the pitch at each distance, 0..1 over the eight bands
         uniform vec3 bandColour[8];   // each band's colour on the scale
         uniform float bandLevel[64];  // how strong each band of each source is
+        uniform int heardCount[8];    // how many of a source's bands are strong enough to be seen at all,
+        uniform float heard[64];      // and which they are, lowest first: only those are gone through
+        uniform int anyCount;         // the same for the sources together: the bands any of them has
+        uniform float anyHeard[8];
         uniform float sourceFade[8];  // one over the distance at which each source's field ends
         uniform float fadeCurve[128]; // how strong each source's field is on the way there, at 16 distances
         uniform int count;            // of sources
@@ -161,19 +165,39 @@ namespace
             return mix (show[i], show[i + 1], along - float (i)) * max (abs (amplitude), 1.0);
         }
 
-        float wave (float along, float row)
+        // How far along a row of the texture a distance from a source is:
+        // the row is the sound out to reach, and mirrored from there on.
+        float place (float along)
         {
             float t = 1.0 - abs (1.0 - mod (abs (along) / reach, 2.0));
-            return texture2D (waves, vec2 ((t * 2047.0 + 0.5) / 2048.0, (row + 0.5) / 64.0)).r;
+            return (t * 2047.0 + 0.5) / 2048.0;
         }
 
-        float shape (vec3 q, float row)
+        float wave (float along, float row)
+        {
+            return texture2D (waves, vec2 (place (along), (row + 0.5) / 64.0)).r;
+        }
+
+        // The places a point takes its wave from: as rings the one at its
+        // distance, as dots four, along the diagonals. They are the same
+        // for every band of a source, so they are worked out once for all
+        // of them: the volume asks for them a great many times.
+        vec4 places (vec3 q)
         {
             if (rings > 0.5)
-                return wave (length (q), row);
+                return vec4 (place (length (q)));
 
-            return 0.25 * (wave (q.x + q.y + q.z, row) + wave (q.x + q.y - q.z, row)
-                           + wave (q.x - q.y + q.z, row) + wave (q.y + q.z - q.x, row));
+            return vec4 (place (q.x + q.y + q.z), place (q.x + q.y - q.z), place (q.x - q.y + q.z), place (q.y + q.z - q.x));
+        }
+
+        float shape (vec4 at, float row)
+        {
+            float y = (row + 0.5) / 64.0;
+            if (rings > 0.5)
+                return texture2D (waves, vec2 (at.x, y)).r;
+
+            return 0.25 * (texture2D (waves, vec2 (at.x, y)).r + texture2D (waves, vec2 (at.y, y)).r
+                           + texture2D (waves, vec2 (at.z, y)).r + texture2D (waves, vec2 (at.w, y)).r);
         }
 
         uniform float colourAlpha;    // the alpha every colour of the scale has
@@ -214,8 +238,13 @@ namespace
 
             float a = 0.0, weight = 0.0;
             vec4 sum = vec4 (0.0);
-            for (int b = 0; b < 8; ++b)
+            vec4 at = places (q);
+            for (int j = 0; j < 8; ++j)
             {
+                if (j >= heardCount[k])
+                    break;
+
+                int b = int (heard[k * 8 + j]);
                 float lets = bandLevel[k * 8 + b];
                 if (eq > 0.5)
                     lets *= clamp (1.0 + 0.5 * eqWidth - abs (float (b) + 0.5 - pitch), 0.0, 1.0);
@@ -226,7 +255,7 @@ namespace
                     // Where the wave is still there is a little of the
                     // colour left, halfway between the two: the curve
                     // of what is seen may show just those places.
-                    float x = shape (q, float (k * 8 + b));
+                    float x = shape (at, float (k * 8 + b));
                     a += lets * x;
                     sum += lets * (abs (x) + 0.02) * tint (vec4 (bandColour[b], colourAlpha), x);
                     weight += lets * (abs (x) + 0.02);
@@ -263,6 +292,7 @@ namespace
             }
 
             vec3 qs[8];
+            vec4 ats[8];
             float dims[8];
             float pitches[8];
             for (int k = 0; k < 8; ++k)
@@ -271,14 +301,19 @@ namespace
                     break;
 
                 qs[k] = sourceAxes[k] * (p - sourceAt[k]);
+                ats[k] = places (qs[k]);
                 dims[k] = fadeAt (k, length (qs[k]));
                 pitches[k] = eq > 0.5 ? pitchAt (qs[k]) : 0.0;
             }
 
             float a = 0.0, weight = 0.0;
             vec4 sum = vec4 (0.0);
-            for (int b = 0; b < 8; ++b)
+            for (int j = 0; j < 8; ++j)
             {
+                if (j >= anyCount)
+                    break;
+
+                int b = int (anyHeard[j]);
                 float x = 0.0, full = 0.0;
                 for (int k = 0; k < 8; ++k)
                 {
@@ -291,7 +326,7 @@ namespace
 
                     if (lets > 0.004)
                     {
-                        x += lets * shape (qs[k], float (k * 8 + b));
+                        x += lets * shape (ats[k], float (k * 8 + b));
                         full += lets;
                     }
                 }
@@ -404,10 +439,13 @@ namespace
         uniform float density;
         uniform float lens;       // radius of the lens, in scene units; 0 is a pinhole
         uniform float focus;      // how far in front of the eye things are sharp
+        uniform int steps;        // how many steps through the field
+        uniform float shuffle;    // moves the steps along the line, another way each frame
         varying vec2 panel;
 
         void main()
         {
+            float count = float (steps);
             vec3 start = eyeAt;
             vec3 sight = normalize (vec3 (panel.x - eyeX, panel.y, -eye));
             vec3 dir = cameraBack * sight;
@@ -428,15 +466,15 @@ namespace
 
             if (endless > 0.5 || (h > 0.0 && leave > enter))
             {
-                float jitter = fract (sin (dot (gl_FragCoord.xy, vec2 (12.9898, 78.233))) * 43758.5453);
-                float spin = fract (sin (dot (gl_FragCoord.xy, vec2 (39.3468, 11.1351))) * 24634.6345) * 6.2832;
+                float jitter = fract (sin (dot (gl_FragCoord.xy, vec2 (12.9898, 78.233))) * 43758.5453 + shuffle);
+                float spin = fract (sin (dot (gl_FragCoord.xy, vec2 (39.3468, 11.1351))) * 24634.6345 + shuffle * 1.7) * 6.2832;
                 float through = 1.0;
 
-                for (int i = 0; i < 64; ++i)
+                for (int i = 0; i < steps; ++i)
                 {
-                    float f = (float (i) + jitter) / 64.0;
+                    float f = (float (i) + jitter) / count;
                     float t = endless > 0.5 ? enter * pow (leave / enter, f) : mix (enter, leave, f);
-                    float pace = endless > 0.5 ? t * log (leave / enter) / 64.0 : (leave - enter) / 64.0;
+                    float pace = endless > 0.5 ? t * log (leave / enter) / count : (leave - enter) / count;
                     vec3 p = start + dir * t;
 
                     // The depth of field. Light from a point reaches the
@@ -474,9 +512,18 @@ namespace
                             break;
 
                         vec3 q = sourceAxes[k] * (p - sourceAt[k]);
+                        float dim = fadeAt (k, length (q));
+
+                        // A source with nothing to be seen is as it would
+                        // come out of field(): still, and of no colour.
+                        if (shells < 0.5 && heardCount[k] == 0)
+                        {
+                            strong += seen (0.0) * dim * (rings > 0.5 ? 0.3 : 2.0);
+                            continue;
+                        }
+
                         vec4 colour;
                         float a = field (q, k, colour);
-                        float dim = fadeAt (k, length (q));
 
                         // How solid a point is follows the amplitude (by the
                         // curve of what is seen: as it starts, the same), so the
@@ -646,6 +693,12 @@ namespace
     constexpr float haloGain = 1.5f;
     constexpr int maxBlurRadius = 48;
     constexpr int previewMaxWidth = 640;
+    // The steps through a field as a volume. On the screen each frame's
+    // steps are placed differently and the afterglow evens them out, so
+    // half as many do; with too short an afterglow for that they stay put,
+    // and it takes them all. An image to save is one frame: it has more.
+    constexpr int volumeSteps = 64, evenedVolumeSteps = 32, savedVolumeSteps = 192;
+    constexpr float eveningAfterglowMs = 100.0f;
     constexpr int volumeSide = 256;        // of a saved volume, in voxels
     constexpr int imageLongSide = 5120;    // of a saved image, in pixels (never less than the screen's)
     constexpr float barY = -0.95f;         // correlation bar height in the goniometer
@@ -1224,8 +1277,10 @@ void ScopeComponent::LayerRenderer::render (View view, const scope::Camera& came
         // A spectrogram is flat: it is on its plane, volume or not.
         if (look.fieldVolume && owner.volumeShader != nullptr && ! frame->spectrum)
         {
-            // The volume once, at half size, then that onto both buffers.
-            volumeTarget.ensure (pixelW / 2, h / 2);
+            // The volume once, at half size (or whole, drawn fine), then
+            // that onto both buffers.
+            const int part = owner.fineVolume ? 1 : 2;
+            volumeTarget.ensure (pixelW / part, h / part);
             volumeTarget.bind();
             glDisable (GL_BLEND);
             drawVolume (placement, camera);
@@ -1348,6 +1403,9 @@ void ScopeComponent::LayerRenderer::useSources (juce::OpenGLShaderProgram& shade
     float level[scope::maxFieldSources * scope::fieldBands] {};
     float fadeCurve[scope::maxFieldSources * scope::fieldCurvePoints] {};
     float axes[scope::maxFieldSources * 9] {};
+    float heard[scope::maxFieldSources * scope::fieldBands] {}, anyHeard[scope::fieldBands] {};
+    GLint heardCount[scope::maxFieldSources] {}, anyCount = 0;
+    bool anyBand[scope::fieldBands] {};
 
     for (int k = 0; k < count; ++k)
     {
@@ -1357,14 +1415,33 @@ void ScopeComponent::LayerRenderer::useSources (juce::OpenGLShaderProgram& shade
         std::copy_n (s.fadeCurve, scope::fieldCurvePoints, fadeCurve + k * scope::fieldCurvePoints);
         std::copy_n (s.level, scope::fieldBands, level + k * scope::fieldBands);
 
+        // The bands the shaders need not go through: those they would find
+        // too faint at every point (0.004, there). A fade curve above 1
+        // makes a band stronger than its level somewhere.
+        const float most = juce::jmax (1.0f, *std::max_element (s.fadeCurve, s.fadeCurve + scope::fieldCurvePoints));
+        for (int b = 0; b < scope::fieldBands; ++b)
+            if (s.level[b] * most > 0.004f)
+            {
+                heard[k * scope::fieldBands + heardCount[k]++] = (float) b;
+                anyBand[b] = true;
+            }
+
         // The plane turned back: its transpose.
         for (int col = 0; col < 3; ++col)
             for (int row = 0; row < 3; ++row)
                 axes[k * 9 + col * 3 + row] = s.plane.m[row * 3 + col];
     }
 
+    for (int b = 0; b < scope::fieldBands; ++b)
+        if (anyBand[b])
+            anyHeard[anyCount++] = (float) b;
+
     shader.use();
     const auto program = shader.getProgramID();
+    glUniform1iv (glGetUniformLocation (program, "heardCount"), scope::maxFieldSources, heardCount);
+    glUniform1fv (glGetUniformLocation (program, "heard"), scope::maxFieldSources * scope::fieldBands, heard);
+    glUniform1fv (glGetUniformLocation (program, "anyHeard"), scope::fieldBands, anyHeard);
+    shader.setUniform ("anyCount", anyCount);
     glUniform3fv (glGetUniformLocation (program, "sourceAt"), scope::maxFieldSources, at);
     glUniform3fv (glGetUniformLocation (program, "bandColour"), scope::fieldBands, &frame->bandColour[0][0]);
     glUniform1fv (glGetUniformLocation (program, "bandLevel"), scope::maxFieldSources * scope::fieldBands, level);
@@ -1486,6 +1563,9 @@ void ScopeComponent::LayerRenderer::drawVolume (const PanelPlacement& p, const s
     shader.setUniform ("density", look.fieldDensity);
     shader.setUniform ("lens", look.fieldAperture * 0.5f);
     shader.setUniform ("focus", juce::jmax (0.5f, scope::eyeDistance - look.fieldFocus));
+    const bool evened = ! owner.fineSteps && look.afterglowMs >= eveningAfterglowMs;
+    shader.setUniform ("steps", (GLint) (owner.fineSteps ? savedVolumeSteps : evened && ! owner.fineVolume ? evenedVolumeSteps : volumeSteps));
+    shader.setUniform ("shuffle", evened ? (float) std::fmod (owner.frameCount * 0.6180339887, 1.0) : 0.0f);
     shader.setUniform ("transform", p.scaleX, p.scaleY, p.offsetX, p.offsetY);
     shader.setUniformMat3 ("cameraBack", back.m, 1, GL_FALSE);
     owner.drawFullScreen (shader);
@@ -1744,6 +1824,14 @@ void ScopeComponent::drawScene (GLuint screenFbo, int w, int h, float scale, dou
         const juce::SpinLock::ScopedLockType lock (providerLock);
         if (provider != nullptr)
             count = juce::jlimit (0, maxLayers, provider (list));
+
+        // An image to save (dt is then endless) has more steps instead:
+        // it is one frame, with no others to even it out, and many times
+        // the screen's size already.
+        fineSteps = dt > 1.0e8;
+        fineVolume = ! fineSteps && fineWhen != nullptr && fineWhen();
+        if (! fineSteps)
+            ++frameCount;
     }
 
     // Each layer keeps its renderer for as long as it is asked for, so its

@@ -71,8 +71,20 @@ struct ScopeSource : ScopeParamSet
     std::atomic<int64_t> clockOffset { 0 };
     std::atomic<int> clockDomain { 0 };
 
-    // Scrubbing (Scrubber.h): the position on the rings to show the sound
-    // up to, in place of the newest. Negative: the newest, as usual.
+    // Recording, freezing and scrubbing (Scrubber.h), all off to begin
+    // with. frozen: the owner pushes no more sound to the rings, so they
+    // stay as they are. scrubTo: the position on the rings to show the
+    // sound up to, in place of the newest (anything past the newest is the
+    // newest); negative is not scrubbed. recording: the sound since
+    // recordedFrom may be gone back through.
+    //
+    // An instance that is frozen holds the instances summed with it too,
+    // so that the whole drawing stands still: held counts the instances
+    // holding this one, and while there are any it takes in no sound
+    // either.
+    std::atomic<bool> recording { false }, frozen { false };
+    std::atomic<int> held { 0 };
+    std::atomic<int64_t> recordedFrom { 0 };
     std::atomic<int64_t> scrubTo { -1 };
 
     // The curve of the Field EQ (see ScopeParams.h). It starts as low

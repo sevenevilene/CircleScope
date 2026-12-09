@@ -283,20 +283,42 @@ audio effect, so use track automation there.
 **Low cut / High cut** band-limit what is drawn, so several instances can each
 show one band of the same audio.
 
-Full screen is clean: no controls, labels or cursor. Keys: `Esc`/`F` exit,
+Full screen is clean: no controls, labels or cursor. Keys: `Esc` exits,
 `M` mode, `L` layout, `C` colour, `G` guides, `T` test tone, `S` save an
 image, `V` save a volume.
 
-**Scrubbing**: hold the mouse in the scope (the editor's or the full screen
-one) and the picture stops at that moment; move left and right to go back
-and forth through the sound, four seconds to the width of the view, a tenth
-of that with Shift. It reaches as far back as the instance keeps its sound:
-about eleven seconds at 48 kHz. Let go and it is live again. The instances
-summed with this one follow, and so does what it sends to a wall or a
-cluster. A spectrogram scrubbed back shows what it still has of that moment.
+**Recording, freezing and stepping** are off until asked for, with keys in
+the scope (the editor's, clicked in first, or the full screen one). `R`
+turns recording on or off: from then on the instance's sound is kept to go
+back through, as much as it holds, about eleven seconds at 48 kHz. `F`
+freezes the picture, and again lets it go. While it is frozen the instance
+takes in no sound at all (it still passes it on), so what was recorded
+stays for as long as it is frozen. Frozen, the left and right arrows go a
+frame back or on (a sixtieth of a second of sound; ten with Shift), as far
+back as was recorded, and so does dragging left and right in the scope,
+four seconds to the width of the view, a tenth of that with Shift. The
+instances summed with this one are held with it: they take in no sound
+either while it is frozen, so the whole drawing stands still and goes back
+together (as far as each of them holds, recording or not), and their own
+scopes stand still too. What it sends to a wall or a cluster follows.
+
+A frozen picture has the time to be drawn better, so a field shown as a
+volume then is: at full size instead of half, and with twice the steps
+through it. It takes about eight times as long to draw, so it is drawn
+fewer times a second.
+
+A volume is drawn with steps through it that are placed differently every
+frame, so that the afterglow evens out their grain (the longer the
+afterglow, the smoother), and half as many steps do. With an afterglow
+under a tenth of a second there is nothing to even them out: the steps then
+stay where they are, and it takes all of them. A saved image is one frame:
+it has six times the steps instead, frozen or not. Bands of pitch too faint
+to be seen, and sources with none that can, are left out of the drawing
+before it starts, so a sound with few of them is drawn faster. A spectrogram gone back in shows what it still has of that
+moment.
 
 **Saving an image**: `S`, in the editor (click in the scope first, so it
-has the keys) or in full screen, also while the mouse is held to scrub,
+has the keys) or in full screen, also while the picture is frozen,
 saves the picture as a PNG in `Pictures/CircleScope`, drawn again for it at
 5120 pixels across. It is the one frame at full strength, without the
 trails of the afterglow.

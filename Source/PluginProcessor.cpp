@@ -41,6 +41,8 @@ NetSender::StreamSwitches CircleScopeProcessor::streamSwitches()
 CircleScopeProcessor::~CircleScopeProcessor()
 {
     stopTimer();
+    source.frozen.store (false);
+    holdPartners();   // lets go of any it holds
 
     // Another instance may go on reading this one's source for a moment:
     // let it read values of its own, not our parameters, which go with us.
@@ -137,6 +139,32 @@ void CircleScopeProcessor::timerCallback()
             if (auto* param = apvts.getParameter (scope::paramTable[i].id))
                 param->setValueNotifyingHost ((float) value / 127.0f);
     }
+
+    holdPartners();
+}
+
+// While this instance is frozen it holds the instances summed with it
+// (ScopeSource::held), so its whole drawing stands still and can be gone
+// back through together; they are let go when it is, or when they are no
+// longer summed with it. Only its own freezing does this, not being held
+// itself: two instances summed with each other would never let go.
+void CircleScopeProcessor::holdPartners()
+{
+    std::vector<std::shared_ptr<ScopeSource>> wanted;
+    if (source.frozen.load())
+        for (const auto& id : getPartnerIds())
+            if (auto partner = InstanceRegistry::get().find (id))
+                wanted.push_back (std::move (partner));
+
+    if (wanted == holding)
+        return;
+
+    // The new ones first, so one that stays is never let go in between.
+    for (const auto& partner : wanted)
+        partner->held.fetch_add (1);
+    for (const auto& partner : holding)
+        partner->held.fetch_sub (1);
+    holding = std::move (wanted);
 }
 
 void CircleScopeProcessor::prepareToPlay (double sampleRate, int)
@@ -208,6 +236,12 @@ void CircleScopeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     const int numIn = getTotalNumInputChannels();
     for (int ch = numIn; ch < getTotalNumOutputChannels(); ++ch)
         buffer.clear (ch, 0, buffer.getNumSamples());
+
+    // Frozen (Scrubber.h), or held by a frozen instance this one is summed
+    // with: the sound goes through as ever, but none of it is taken in for
+    // the picture.
+    if (source.frozen.load (std::memory_order_relaxed) || source.held.load (std::memory_order_relaxed) > 0)
+        return;
 
     const int numSamples = buffer.getNumSamples();
     const bool test = source.get (scope::pTest) > 0.5f;

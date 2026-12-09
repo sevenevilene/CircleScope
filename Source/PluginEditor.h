@@ -21,13 +21,14 @@ public:
 private:
     void toggleFullScreen();
     void timerCallback() override;
+    void showScrubState();
 
     CircleScopeProcessor& scopeProcessor;
     ScopeComponent scope;
-    Scrubber scrubber { scope, scopeProcessor.source };   // hold the mouse in the scope and move it
+    Scrubber scrubber { scope, scopeProcessor.source };   // recording, freezing and stepping through the sound
     juce::Label savedLabel;                         // where an image went, for a moment
     double savedShownMs = 0.0;
-    juce::Label scrubLabel;                         // how far it has been scrubbed, at the scope's top
+    juce::Label scrubLabel;                         // recording, or frozen and how far back, at the scope's top
     CameraPad cameraPad;                            // in the scope's lower left corner
     juce::TextButton fullScreenButton { "Full screen" };
     ControlPanel controls;

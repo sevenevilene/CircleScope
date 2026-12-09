@@ -22,8 +22,9 @@ CircleScopeEditor::CircleScopeEditor (CircleScopeProcessor& p)
         label->setColour (juce::Label::backgroundColourId, juce::Colours::black.withAlpha (0.5f));
     }
 
-    // S saves the picture as a large image, V the field as a volume: the scope takes the keys once
-    // it has been clicked in, also while the mouse is held to scrub.
+    // S saves the picture as a large image, V the field as a volume, and
+    // R, F and the arrows record, freeze and step (Scrubber.h): the scope
+    // takes the keys once it has been clicked in.
     scope.setWantsKeyboardFocus (true);
     scope.onImageSaved = [this] (const juce::File& file, bool saved)
     {
@@ -34,15 +35,11 @@ CircleScopeEditor::CircleScopeEditor (CircleScopeProcessor& p)
         savedLabel.setVisible (true);
         savedShownMs = juce::Time::getMillisecondCounterHiRes();
     };
-    scrubber.onChange = [this] (std::optional<double> seconds)
-    {
-        scrubLabel.setVisible (seconds.has_value());
-        if (seconds.has_value())
-            scrubLabel.setText ((*seconds > 0.0005 ? "+" : "") + juce::String (*seconds, 3) + " s", juce::dontSendNotification);
-    };
+    scrubber.onChange = [this] { showScrubState(); };
+    scope.setFineWhen ([this] { const auto& s = scopeProcessor.source; return s.frozen.load() || s.held.load() > 0; });   // standing still, it has the time
     controls.onHeightChanged = [this] { resized(); };
 
-    fullScreenButton.setTooltip ("Full screen (or double-click the scope). Esc or F exits.");
+    fullScreenButton.setTooltip ("Full screen (or double-click the scope). Esc exits.");
     fullScreenButton.onClick = [this] { toggleFullScreen(); };
     scope.onDoubleClick = [this] { toggleFullScreen(); };
 
@@ -66,10 +63,26 @@ void CircleScopeEditor::timerCallback()
 
     if (savedLabel.isVisible() && juce::Time::getMillisecondCounterHiRes() - savedShownMs > 4000.0)
         savedLabel.setVisible (false);
+    showScrubState();   // the full screen scope may have changed it
+}
+
+void CircleScopeEditor::showScrubState()
+{
+    const auto text = scrubber.status();
+    scrubLabel.setText (text, juce::dontSendNotification);
+    scrubLabel.setVisible (text.isNotEmpty());
 }
 
 bool CircleScopeEditor::keyPressed (const juce::KeyPress& key)
 {
+    // A slider that was last touched would keep the plain arrow keys for
+    // itself: once one of these keys is used, the scope has the keyboard.
+    if (scrubber.keyPressed (key))
+    {
+        scope.grabKeyboardFocus();
+        return true;
+    }
+
     const auto letter = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
     if (key.getModifiers().isCommandDown() || (letter != 's' && letter != 'v'))
         return false;
@@ -122,6 +135,6 @@ void CircleScopeEditor::resized()
     controls.setBounds (area.removeFromBottom (controls.getPreferredHeight()));
     scope.setBounds (area);
     cameraPad.setTopLeftPosition (8, scope.getHeight() - CameraPad::height - 8);
-    scrubLabel.setBounds ((scope.getWidth() - 90) / 2, 10, 90, 22);
+    scrubLabel.setBounds ((scope.getWidth() - 260) / 2, 10, 260, 22);
     savedLabel.setBounds ((scope.getWidth() - 520) / 2, 38, 520, 22);
 }

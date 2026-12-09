@@ -66,6 +66,17 @@ public:
 
     void setLayerProvider (LayerProvider);
 
+    // A field as a volume is drawn fine for as long as this says so: at
+    // full size instead of half, and with all its steps where it has half
+    // of them otherwise. That takes eight times as long to draw, so it is
+    // for a picture that stands still (Scrubber.h). Called on the GL
+    // thread.
+    void setFineWhen (std::function<bool()> when)
+    {
+        const juce::SpinLock::ScopedLockType lock (providerLock);
+        fineWhen = std::move (when);
+    }
+
     // The side the scene is shown from here (see Plane.h).
     void setPerspective (scope::Perspective from) { perspective.store ((int) from); }
 
@@ -176,6 +187,7 @@ private:
     static juce::Rectangle<int> panelBounds (Layout, int panel, int w, int h, int margin);
 
     LayerProvider provider;
+    std::function<bool()> fineWhen;
     juce::SpinLock providerLock;
     const bool showLabels;
     juce::OpenGLContext context;
@@ -188,6 +200,8 @@ private:
     std::vector<std::unique_ptr<LayerRenderer>> layers;
     RenderTarget canvas[2];                          // the layers so far, and the next one's result
     std::vector<Vertex> vertices;                    // scratch
+    bool fineVolume = false, fineSteps = false;      // this frame: the volume at full size (setFineWhen), or with more steps (an image to save)
+    int frameCount = 0;                              // of frames drawn, to place each one's steps through a volume differently
     RenderTarget previewTargets[4];                  // successive halvings of the screen
     std::vector<juce::uint8> previewPixels;
     std::atomic<int> previewIntervalMs { 0 };

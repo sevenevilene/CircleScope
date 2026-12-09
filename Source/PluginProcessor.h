@@ -73,6 +73,7 @@ public:
 private:
     void timerCallback() override;
     void updateClock();
+    void holdPartners();
 
     bool bindSourceToParameters();
     NetSender::StreamSwitches streamSwitches();
@@ -80,6 +81,8 @@ private:
     juce::Uuid instanceId;
     juce::CriticalSection partnerLock;
     std::vector<juce::Uuid> partnerIds;
+
+    std::vector<std::shared_ptr<ScopeSource>> holding;   // the instances this one, frozen, holds (message thread)
 
     const bool sourceBound;   // initialised before the analyser and sender, whose threads read source
     TestTone testTone;
