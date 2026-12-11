@@ -38,8 +38,10 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
 
     // Each slice as a layer (ScopeSource::sliceBlend and the rest) as text
-    // to save, and back: "mode/opacity/hidden/locked" per slice, joined by
-    // commas. Text that is missing leaves a slice as it starts.
+    // to save, and back: "mode/opacity/hidden/locked/frozenAt" per slice,
+    // joined by commas, frozenAt being the moment a frozen slice stands at
+    // (ScopeSource::sliceFrozenAt), or -1. Text that is missing leaves a
+    // slice as it starts; one frozen with no moment comes back unfrozen.
     static juce::String sliceLayersToText (const ScopeSource&);
     static void sliceLayersFromText (ScopeSource&, const juce::String&);
     void setStateInformation (const void* data, int sizeInBytes) override;

@@ -331,9 +331,12 @@ void CurveAnalyser::makeFrame()
     if (s.mode == Mode::field)
     {
         addField (*frame, range);
+        holdFrozenSlices (frame, range);
         feed.publish (std::move (frame));
         return;
     }
+    for (auto& held : heldSlices)
+        held.reset();
 
     switch (s.layout)
     {
@@ -357,6 +360,60 @@ void CurveAnalyser::makeFrame()
     feed.publish (std::move (frame));
 }
 
+// A slice frozen in the Layers panel stands at its moment
+// (ScopeSource::sliceFrozenAt): every frame carries the field of that
+// moment for it (Frame::sliceHeld), drawn again with the settings as they
+// are now, once for all the slices frozen at the same moment. One frozen
+// with no moment keeps a copy of the frame it was frozen in.
+void CurveAnalyser::holdFrozenSlices (const std::shared_ptr<scope::Frame>& frame, const Range& range)
+{
+    const bool field = frame->numSources > 0 && ! frame->spectrum && ! frame->shells;
+    std::shared_ptr<const scope::Frame> copy;
+    std::array<double, ScopeSource::maxSliceNudges> drawnAt {};
+    std::array<std::shared_ptr<const scope::Frame>, ScopeSource::maxSliceNudges> drawn;
+    int numDrawn = 0;
+    for (int i = 0; i < ScopeSource::maxSliceNudges; ++i)
+    {
+        auto& held = heldSlices[(size_t) i];
+        if (! field || ! source.sliceFrozen[i].load())
+        {
+            held.reset();
+            continue;
+        }
+
+        if (const double at = source.sliceFrozenAt[i].load(); at >= 0.0)
+        {
+            int k = 0;
+            while (k < numDrawn && ! juce::exactlyEqual (drawnAt[(size_t) k], at))
+                ++k;
+            if (k == numDrawn)
+            {
+                auto made = heldPool.acquire();
+                addField (*made, range, at);
+                drawnAt[(size_t) k] = at;
+                drawn[(size_t) k] = std::move (made);
+                ++numDrawn;
+            }
+            held = drawn[(size_t) k];
+            frame->sliceHeld[i] = held;
+            continue;
+        }
+
+        if (held == nullptr)
+        {
+            if (copy == nullptr)
+            {
+                auto made = std::make_shared<scope::Frame> (*frame);
+                for (auto& h : made->sliceHeld)
+                    h.reset();
+                copy = std::move (made);
+            }
+            held = copy;
+        }
+        frame->sliceHeld[i] = held;
+    }
+}
+
 // The Field mode: every signal is a source of the field. For dots these are
 // standing waves, and a standing wave is the sound running out both ways
 // from a moment, added up, so each source gives its sound mirrored about
@@ -365,8 +422,9 @@ void CurveAnalyser::makeFrame()
 // going back from the moment. Where the
 // sources are and how they look comes from their settings. The Window is
 // how much sound fits in one plane unit.
-void CurveAnalyser::addField (scope::Frame& frame, const Range& r)
+void CurveAnalyser::addField (scope::Frame& frame, const Range& r, double frozenAt)
 {
+    const bool own = frozenAt < 0.0;   // the frame's own moment, not a frozen slice's
     const auto& lead = *signals[0];
     const auto& s = lead.settings;
     if (s.fieldSpectrum)
@@ -398,11 +456,29 @@ void CurveAnalyser::addField (scope::Frame& frame, const Range& r)
     // again after one period, so a steady tone pulses in slow motion.
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
     const double sinceLast = juce::jlimit (0.0, 100.0, nowMs - lastFieldMs);
-    lastFieldMs = nowMs;
+    if (own)
+        lastFieldMs = nowMs;
+    const double ownCreep = fieldCreep;
 
     if (s.fieldLock)
     {
-        fieldCreep += (double) s.fieldSpeed * sinceLast * 0.001 * s.sampleRate;
+        // A frozen slice's moment, or an owner's timeline
+        // (ScopeSource::fieldTimeAt) says where it is; otherwise it moves
+        // on with the wall clock.
+        if (! own)
+        {
+            fieldCreep = (double) s.fieldSpeed * frozenAt * s.sampleRate;
+        }
+        else if (const double at = lead.source.fieldTimeAt.load(); at >= 0.0)
+        {
+            const double from = lead.source.fieldTimeFromMs.load();
+            const double seconds = at + (from > 0.0 ? juce::jmax (0.0, nowMs - from) * 0.001 : 0.0);
+            fieldCreep = (double) s.fieldSpeed * seconds * s.sampleRate;
+        }
+        else
+        {
+            fieldCreep += (double) s.fieldSpeed * sinceLast * 0.001 * s.sampleRate;
+        }
 
         float peak = 0.0f;
         for (int i = moment - lockRoom; i <= moment; ++i)
@@ -424,10 +500,16 @@ void CurveAnalyser::addField (scope::Frame& frame, const Range& r)
         }
 
         if (before >= 0)
+        {
             moment = before + (int) std::fmod (fieldCreep, (double) (crossing - before));
+            if (s.fieldSpeed > 0.0f)
+                frame.loopSeconds = (double) (crossing - before) / ((double) s.fieldSpeed * s.sampleRate);
+        }
         else if (crossing >= 0)
             moment = crossing;
     }
+    if (! own)
+        fieldCreep = ownCreep;
 
     const float step = (float) span / (float) (scope::fieldSamples - 1);
 
@@ -469,7 +551,10 @@ void CurveAnalyser::addField (scope::Frame& frame, const Range& r)
         for (int i = moment - around; i <= moment + (rings ? 0 : around); ++i)
             peak = juce::jmax (peak, std::abs (mono (sig, i)));
         const float target = 1.0f / juce::jmax (peak, 0.01f);
-        sig.fieldGain = target < sig.fieldGain ? target : sig.fieldGain + (target - sig.fieldGain) * 0.05f;
+        // A frozen slice's frame takes the gain as it is, no more than its moment wants.
+        if (own)
+            sig.fieldGain = target < sig.fieldGain ? target : sig.fieldGain + (target - sig.fieldGain) * 0.05f;
+        const float gain = own ? sig.fieldGain : juce::jmin (sig.fieldGain, target);
 
         out.plane = set.plane;
         out.at = set.at;
@@ -519,7 +604,7 @@ void CurveAnalyser::addField (scope::Frame& frame, const Range& r)
                 const int away = juce::roundToInt ((float) j * step);
                 const float v = rings ? wave[(size_t) (moment - away)]
                                       : 0.5f * (wave[(size_t) (moment + away)] + wave[(size_t) (moment - away)]);
-                to[j] = v * sig.fieldGain;
+                to[j] = v * gain;
                 bandPeak = juce::jmax (bandPeak, std::abs (to[j]));
             }
 

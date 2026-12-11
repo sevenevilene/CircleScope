@@ -127,6 +127,12 @@ namespace scope
         float sliceThickness[16] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };   // each one's own, or -1
         int sliceBlend[16] {};                   // each one's blend mode (SliceBlend)
         float sliceAlpha[16] { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };   // and opacity, 0 when it is hidden
+        std::shared_ptr<const Frame> sliceHeld[16];   // a frozen slice's field: the frame it was frozen in (its sources only count)
+
+        // Locked (Field lock), how long the picture takes to come round
+        // again, in seconds of real time: one period of the wave at the
+        // Field speed. 0 when it does not (not locked, no tone, speed 0).
+        double loopSeconds = 0.0;
 
         void clear()
         {
@@ -140,6 +146,9 @@ namespace scope
             shells = false;
             eq = false;
             reach = 1.0f;
+            loopSeconds = 0.0;
+            for (auto& held : sliceHeld)
+                held.reset();
             for (auto& panel : panels)
             {
                 panel.points.clear();

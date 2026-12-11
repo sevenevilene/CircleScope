@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include <juce_dsp/juce_dsp.h>
 #include <complex>
 #include <functional>
@@ -190,7 +192,10 @@ private:
     void analyse (Signal&, int channel);
     void updateCorrelation (const Range&);
     float updateGain (Signal&, Curve, const Range&);
-    void addField (scope::Frame&, const Range&);
+    // frozenAt: the field of that moment on the Field lock's clock, for a
+    // frozen slice, leaving the analyser's own clock and gains as they are.
+    void addField (scope::Frame&, const Range&, double frozenAt = -1.0);
+    void holdFrozenSlices (const std::shared_ptr<scope::Frame>&, const Range&);
     void addSpectrogram (scope::Frame&);
     void addShells (scope::Frame&);
     void addToSpectrum (const Signal&, int from, float* column, int size, bool first);
@@ -218,6 +223,8 @@ private:
     double lastFrameMs = 0.0;
     bool scrubbed = false;                           // this frame is of a moment scrubbed to, not the newest
     double fieldCreep = 0.0, lastFieldMs = 0.0;      // Field mode: how far the locked picture has moved on, in samples
+    std::array<std::shared_ptr<const scope::Frame>, ScopeSource::maxSliceNudges> heldSlices;   // the field each frozen slice keeps
+    scope::FramePool heldPool;                       // the frames frozen slices are drawn again in
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CurveAnalyser)
 };

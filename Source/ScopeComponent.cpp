@@ -932,6 +932,9 @@ public:
         for (auto texture : { fieldTexture, spectrumTexture })
             if (texture != 0)
                 glDeleteTextures (1, &texture);
+        for (auto& held : heldFields)
+            if (held.texture != 0)
+                glDeleteTextures (1, &held.texture);
     }
 
     // Brings accumTarget, currentTarget and blurTarget up to date.
@@ -945,7 +948,8 @@ public:
 
     // One cut through that field, over the whole of the bound target: at
     // a depth along the third of the axes, as a slab half as thick as slab.
-    void drawVoxels (float halfSide, float depth, const scope::Mat3& axes = {}, float slab = 0.0f);
+    // slice: the slice it is, if it is one, so a frozen one shows its own field.
+    void drawVoxels (float halfSide, float depth, const scope::Mat3& axes = {}, float slab = 0.0f, int slice = -1);
 
     ScopeComponent& owner;
     const scope::CurveFeed& feed;
@@ -958,7 +962,9 @@ public:
 
 private:
     void uploadField();
+    void uploadWaves (const scope::Frame&, GLuint& texture, const scope::Frame*& uploaded);
     void useSources (juce::OpenGLShaderProgram&);
+    void useSources (juce::OpenGLShaderProgram&, const scope::Frame&, GLuint texture);
     void drawField (const PanelPlacement&, const scope::Camera& camera, float alphaScale);
     void drawVolume (const PanelPlacement&, const scope::Camera& camera);
     void drawSlices (const PanelPlacement&, const scope::Camera& camera);
@@ -971,6 +977,14 @@ private:
     GLuint spectrumTexture = 0;                      // or their spectrograms, one under the other
     const scope::Frame* fieldUploaded = nullptr;     // the frame whose waves are in it
     std::vector<float> fieldPixels;
+
+    // A frozen slice's field (Frame::sliceHeld): its waves, in a texture of its own.
+    struct HeldField
+    {
+        GLuint texture = 0;
+        const scope::Frame* uploaded = nullptr;
+    };
+    std::array<HeldField, scope::maxSlices> heldFields;
 };
 
 //==============================================================================
@@ -1572,11 +1586,15 @@ void ScopeComponent::LayerRenderer::render (View view, const scope::Camera& came
 // have a texture of their own.
 void ScopeComponent::LayerRenderer::uploadField()
 {
-    const bool spectrum = frame->spectrum;
+    uploadWaves (*frame, frame->spectrum ? spectrumTexture : fieldTexture, fieldUploaded);
+}
+
+void ScopeComponent::LayerRenderer::uploadWaves (const scope::Frame& from, GLuint& texture, const scope::Frame*& uploaded)
+{
+    const bool spectrum = from.spectrum;
     const int perSource = scope::fieldSamples * scope::fieldBands;
     const int across = spectrum ? scope::spectrumSize : scope::fieldSamples;
     const int rows = scope::maxFieldSources * perSource / across;
-    auto& texture = spectrum ? spectrumTexture : fieldTexture;
 
     if (texture == 0)
     {
@@ -1587,18 +1605,18 @@ void ScopeComponent::LayerRenderer::uploadField()
         glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        fieldUploaded = nullptr;
+        uploaded = nullptr;
     }
 
-    if (fieldUploaded == frame.get())
+    if (uploaded == &from)
         return;
-    fieldUploaded = frame.get();
+    uploaded = &from;
 
     fieldPixels.assign ((size_t) (across * rows), 0.0f);
-    for (int k = 0; k < juce::jmin (frame->numSources, scope::maxFieldSources); ++k)
+    for (int k = 0; k < juce::jmin (from.numSources, scope::maxFieldSources); ++k)
     {
         // A source's rows: its bands of pitch, or its picture.
-        const auto& samples = frame->sources[k].samples;
+        const auto& samples = from.sources[k].samples;
         std::copy_n (samples.begin(), juce::jmin (samples.size(), (size_t) perSource), fieldPixels.begin() + k * perSource);
     }
 
@@ -1611,7 +1629,15 @@ void ScopeComponent::LayerRenderer::uploadField()
 // Tells a field shader about the frame's sources, and gives it their sound.
 void ScopeComponent::LayerRenderer::useSources (juce::OpenGLShaderProgram& shader)
 {
-    const int count = juce::jmin (frame->numSources, scope::maxFieldSources);
+    useSources (shader, *frame, fieldTexture);
+}
+
+// The same for the sources of another frame, whose waves are in texture:
+// a frozen slice's. Everything but the sound and where it comes from is
+// still the live frame's.
+void ScopeComponent::LayerRenderer::useSources (juce::OpenGLShaderProgram& shader, const scope::Frame& from, GLuint texture)
+{
+    const int count = juce::jmin (from.numSources, scope::maxFieldSources);
     float at[scope::maxFieldSources * 3] {}, fade[scope::maxFieldSources] {};
     float level[scope::maxFieldSources * scope::fieldBands] {};
     float fadeCurve[scope::maxFieldSources * scope::fieldCurvePoints] {};
@@ -1622,7 +1648,7 @@ void ScopeComponent::LayerRenderer::useSources (juce::OpenGLShaderProgram& shade
 
     for (int k = 0; k < count; ++k)
     {
-        const auto& s = frame->sources[k];
+        const auto& s = from.sources[k];
         at[k * 3] = s.at.x;     at[k * 3 + 1] = s.at.y;     at[k * 3 + 2] = s.at.z;
         fade[k] = s.fade;
         std::copy_n (s.fadeCurve, scope::fieldCurvePoints, fadeCurve + k * scope::fieldCurvePoints);
@@ -1665,8 +1691,8 @@ void ScopeComponent::LayerRenderer::useSources (juce::OpenGLShaderProgram& shade
     shader.setUniform ("colourAlpha", look.alpha);
     shader.setUniform ("interfere", look.fieldInterfere ? 1.0f : 0.0f);
     shader.setUniform ("pure", juce::jlimit (0.0f, 1.0f, look.fieldPure));
-    shader.setUniform ("reach", juce::jmax (1.0e-3f, frame->reach));
-    shader.setUniform ("rings", frame->rings ? 1.0f : 0.0f);
+    shader.setUniform ("reach", juce::jmax (1.0e-3f, from.reach));
+    shader.setUniform ("rings", from.rings ? 1.0f : 0.0f);
     shader.setUniform ("shells", frame->shells ? 1.0f : 0.0f);
     shader.setUniform ("eq", frame->eq ? 1.0f : 0.0f);
     shader.setUniform ("eqWidth", frame->eqWidth / scope::fieldBandOctaves);
@@ -1675,7 +1701,7 @@ void ScopeComponent::LayerRenderer::useSources (juce::OpenGLShaderProgram& shade
     shader.setUniform ("eye", scope::eyeDistance);
     shader.setUniform ("eyeX", owner.eyeX);
     shader.setUniform ("waves", (GLint) 0);
-    bindTexture (0, fieldTexture);
+    bindTexture (0, texture);
 }
 
 // The field of the frame, on each of the planes its sources lie on,
@@ -1739,10 +1765,20 @@ static float slabStepsFor (float slab, float halfSide)
     return (float) (7 + 2 * juce::roundToInt (12.0f * fraction));
 }
 
-void ScopeComponent::LayerRenderer::drawVoxels (float halfSide, float depth, const scope::Mat3& axes, float slab)
+void ScopeComponent::LayerRenderer::drawVoxels (float halfSide, float depth, const scope::Mat3& axes, float slab, int slice)
 {
     auto& shader = *owner.voxelShader;
-    useSources (shader);
+    const auto* held = slice >= 0 && slice < scope::maxSlices ? frame->sliceHeld[slice].get() : nullptr;
+    if (held != nullptr && held->numSources > 0)
+    {
+        auto& mine = heldFields[(size_t) slice];
+        uploadWaves (*held, mine.texture, mine.uploaded);
+        useSources (shader, *held, mine.texture);
+    }
+    else
+    {
+        useSources (shader);
+    }
     shader.setUniform ("centre", 0.0f, 0.0f, 0.0f);
     shader.setUniform ("halfSide", halfSide);
     shader.setUniform ("depth", depth);
@@ -1806,9 +1842,27 @@ void ScopeComponent::LayerRenderer::drawSlices (const PanelPlacement& p, const s
     // Their frames are guides: shown with the layer's Guides on. The one
     // the controls point at is picked out either way.
     const bool guides = feed.params.get (scope::pGuides) > 0.5f;
+    const scope::Frame* sourcesOf = frame.get();   // whose sources the shader has
     for (int n = 0; n < count; ++n)
     {
         const auto& slice = order[(size_t) n];
+
+        // A frozen slice shows the field it was frozen with.
+        const auto* held = frame->sliceHeld[slice.index].get();
+        const auto* wanted = held != nullptr && held->numSources > 0 ? held : frame.get();
+        if (wanted != sourcesOf)
+        {
+            if (wanted == frame.get())
+                useSources (shader);
+            else
+            {
+                auto& mine = heldFields[(size_t) slice.index];
+                uploadWaves (*wanted, mine.texture, mine.uploaded);
+                useSources (shader, *wanted, mine.texture);
+            }
+            sourcesOf = wanted;
+        }
+
         const float shownAt = slice.at * half, shift = (slice.cut - slice.at) * half;
         shader.setUniform ("origin", along.x * shownAt, along.y * shownAt, along.z * shownAt);
         shader.setUniform ("cutShift", along.x * shift, along.y * shift, along.z * shift);
@@ -2201,7 +2255,7 @@ void ScopeComponent::saveWantedSlices (GLuint screenFbo, int w, int h)
             const float own = stack.halfThicknessOf (layer.frame->sliceThickness[i]);
             cuts->push_back ({ i, cut, stack.shownAt (i, cut), own, layer.frame->sliceBlend[i], layer.frame->sliceAlpha[i], std::vector<juce::uint8> ((size_t) n * n * 4) });
             target.bind();
-            (*found)->drawVoxels (half, cut * half, axes, own * half);
+            (*found)->drawVoxels (half, cut * half, axes, own * half, i);
             glReadPixels (0, 0, n, n, GL_RGBA, GL_UNSIGNED_BYTE, cuts->back().pixels.data());
         }
         target.release();

@@ -4,6 +4,7 @@
 #include "../PluginEditor.h"
 #include "../Recipe.h"
 #include "../SliceLayers.h"
+#include "Timeline.h"
 
 // The viewer's editor, laid out like an image editor: the picture takes up
 // most of the window, the controls are a column in a panel on the right
@@ -14,14 +15,17 @@
 //               or the recipe; the panel and full screen
 //   viewport    the scope, its camera sticks in the lower left corner.
 //               Double-click it for full screen
+//   timeline    under the scope: play, stop and pick a frame of what
+//               moves, the Field lock's slow motion (Timeline.h)
 //   panel       every control of the instance, in sections (Tab hides it),
 //               and under them the slices as layers (SliceLayers.h)
 //   status bar  what was just saved, or the scrubbing; and the instances,
 //               sample rate, frame rate and graphics card
 //
 // Keys, in the viewport: S, V and X save an image, a volume and the slices,
-// Tab shows or hides the panel, and R, F and the arrows record, freeze and
-// step as in the plugin.
+// Tab shows or hides the panel, Space (or F) plays and stops the timeline,
+// Left and Right step a frame (ten with Shift) and Home goes to the first.
+// There is no recording here, as in the plugin: no sound comes in.
 class ViewerEditor : public juce::AudioProcessorEditor,
                      private juce::Timer
 {
@@ -33,7 +37,8 @@ public:
           scope (p.feed, true),
           cameraPad (p.apvts),
           controls (p, nullptr, false),
-          layers (p)
+          layers (p),
+          timeline (p.source, p.feed)
     {
         setOpaque (true);
 
@@ -42,10 +47,10 @@ public:
         cameraPad.setStereoSettings (&p.stereoMode, &p.stereoDepth, &p.stereoRate);
         cameraPad.isPictureLight = [this] { return scope.isInverted(); };
         scope.setWantsKeyboardFocus (true);
-        scope.setFineWhen ([this] { const auto& s = scopeProcessor.source; return s.frozen.load() || s.held.load() > 0; });
+        scope.setFineWhen ([this] { return ! timeline.isPlaying(); });
         scope.onImageSaved = [this] (const juce::File& file, bool saved) { showMessage (CircleScopeEditor::savedMessage (file, saved)); };
         scope.onDoubleClick = [this] { toggleFullScreen(); };
-        scrubber.onChange = [this] { updateStatus(); };
+        addAndMakeVisible (timeline);
 
         controls.setColumnLayout (true);
         controls.onHeightChanged = [this] { layOutPanel(); };
@@ -203,17 +208,13 @@ public:
             layOutPanel();
         }
 
+        timeline.setBounds (area.removeFromBottom (Timeline::preferredHeight));
         scope.setBounds (area);
         cameraPad.setTopLeftPosition (8, scope.getHeight() - CameraPad::height - 8);
     }
 
     bool keyPressed (const juce::KeyPress& key) override
     {
-        if (scrubber.keyPressed (key))
-        {
-            scope.grabKeyboardFocus();
-            return true;
-        }
         if (key.getModifiers().isCommandDown())
             return false;
         if (key.isKeyCode (juce::KeyPress::tabKey))
@@ -222,11 +223,18 @@ public:
             return true;
         }
 
+        const int frames = key.getModifiers().isShiftDown() ? 10 : 1;
+        if (key.isKeyCode (juce::KeyPress::leftKey))  { timeline.step (-frames); return true; }
+        if (key.isKeyCode (juce::KeyPress::rightKey)) { timeline.step (frames);  return true; }
+        if (key.isKeyCode (juce::KeyPress::homeKey))  { timeline.goTo (0.0);     return true; }
+        if (key.isKeyCode (juce::KeyPress::spaceKey)) { timeline.togglePlaying(); return true; }
+
         switch (juce::CharacterFunctions::toLowerCase (key.getTextCharacter()))
         {
             case 's': saveImage();  return true;
             case 'v': saveVolume(); return true;
             case 'x': saveSlices(); return true;
+            case 'f': timeline.togglePlaying(); return true;
             default:  return false;
         }
     }
@@ -251,8 +259,7 @@ private:
     void updateStatus()
     {
         const bool fresh = message.isNotEmpty() && juce::Time::getMillisecondCounterHiRes() - messageShownMs < 5000.0;
-        const auto scrub = scrubber.status();
-        messageLabel.setText (fresh ? message : scrub.isNotEmpty() ? scrub : juce::String ("Drag the sticks to look round; double-click for full screen"),
+        messageLabel.setText (fresh ? message : juce::String ("Drag the sticks to look round; double-click for full screen; Space plays and stops"),
                               juce::dontSendNotification);
         messageLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (fresh ? 0.9f : 0.5f));
 
@@ -279,11 +286,11 @@ private:
     const int instances;
     juce::File recipeFile;
     ScopeComponent scope;
-    Scrubber scrubber { scope, scopeProcessor.source };
     CameraPad cameraPad;
     ControlPanel controls;
     juce::Viewport panel;
     SliceLayersPanel layers;
+    Timeline timeline;
     bool panelShown = true;
 
     juce::Label titleLabel, messageLabel, statusLabel;

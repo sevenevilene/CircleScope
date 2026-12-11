@@ -334,7 +334,8 @@ juce::String CircleScopeProcessor::sliceLayersToText (const ScopeSource& source)
     juce::StringArray layers;
     for (int k = 0; k < ScopeSource::maxSliceNudges; ++k)
         layers.add (juce::String (source.sliceBlend[k].load()) + "/" + juce::String (source.sliceAlpha[k].load(), 3)
-                    + "/" + juce::String ((int) source.sliceHidden[k].load()) + "/" + juce::String ((int) source.sliceLocked[k].load()));
+                    + "/" + juce::String ((int) source.sliceHidden[k].load()) + "/" + juce::String ((int) source.sliceLocked[k].load())
+                    + "/" + (source.sliceFrozen[k].load() && source.sliceFrozenAt[k].load() >= 0.0 ? juce::String (source.sliceFrozenAt[k].load(), 4) : juce::String ("-1")));
     return layers.joinIntoString (",");
 }
 
@@ -351,6 +352,11 @@ void CircleScopeProcessor::sliceLayersFromText (ScopeSource& source, const juce:
         source.sliceAlpha[k].store (juce::jlimit (0.0f, 1.0f, parts[1].getFloatValue()));
         source.sliceHidden[k].store (parts[2].getIntValue() != 0);
         source.sliceLocked[k].store (parts[3].getIntValue() != 0);
+        if (parts.size() >= 5 && parts[4].getDoubleValue() >= 0.0)
+        {
+            source.sliceFrozenAt[k].store (parts[4].getDoubleValue());
+            source.sliceFrozen[k].store (true);
+        }
     }
 }
 

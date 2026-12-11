@@ -11,8 +11,11 @@
 //                   in Dissolve, less of it is fewer of its pixels
 //   the list        a row per slice: its eye shows or hides it, its lock
 //                   keeps it from being moved (in the Slices strip) or
-//                   changed. Click a row to select it; the slice under
-//                   the mouse is picked out on the screen
+//                   changed, and its snowflake freezes its field where it
+//                   is while the rest goes on moving (Field lock); click
+//                   it again to let it go. A frozen slice keeps its
+//                   moment in a saved recipe or session. Click a row to select it; the
+//                   slice under the mouse is picked out on the screen
 //   the buttons     show every slice, reset the selected one's layer, or
 //                   every one's
 //
@@ -79,7 +82,7 @@ public:
                 hidden.store (false);
             repaint();
         });
-        button (resetButton, "Put the selected slice's layer back: Normal, 100 %, shown, unlocked", [this]
+        button (resetButton, "Put the selected slice's layer back: Normal, 100 %, shown, unlocked, not frozen", [this]
         {
             if (selected >= 0)
                 source.resetSliceLayer (selected);
@@ -123,15 +126,16 @@ public:
             return;
         }
 
-        // The header: an eye, a lock, and the names.
+        // The header: an eye, a lock, a snowflake, and the names.
         auto header = list.withHeight ((float) headerHeight).translated (0.0f, (float) -headerHeight);
         g.setColour (juce::Colour (0xff1a1a20));
         g.fillRect (header);
         g.setColour (juce::Colours::white.withAlpha (0.55f));
         drawEye (g, cellOf (header, 0), true);
         drawLock (g, cellOf (header, 1), true);
+        drawFrost (g, cellOf (header, 2));
         g.setFont (11.0f);
-        g.drawText ("slice", header.withTrimmedLeft (2.0f * cellWidth + 34.0f), juce::Justification::centredLeft);
+        g.drawText ("slice", header.withTrimmedLeft (textLeft + 34.0f), juce::Justification::centredLeft);
         g.drawText ("cut at", header.withTrimmedRight (8.0f), juce::Justification::centredRight);
 
         // The rows, front to back.
@@ -146,7 +150,7 @@ public:
                 break;
 
             const auto row = rowBounds (r);
-            const bool hidden = source.sliceHidden[i].load(), locked = source.sliceLocked[i].load();
+            const bool hidden = source.sliceHidden[i].load(), locked = source.sliceLocked[i].load(), frozen = source.sliceFrozen[i].load();
             if (i == selected)
             {
                 g.setColour (juce::Colour (0xff7f77dd).withAlpha (0.35f));
@@ -164,10 +168,12 @@ public:
             drawEye (g, cellOf (row, 0), ! hidden);
             g.setColour (juce::Colours::white.withAlpha (locked ? 0.8f : 0.15f));
             drawLock (g, cellOf (row, 1), locked);
+            g.setColour (frozen ? juce::Colour (0xff8fd3ff) : juce::Colours::white.withAlpha (0.15f));
+            drawFrost (g, cellOf (row, 2));
 
             // Where it is cut in the block, back at the left, as a thumbnail.
             const float cut = stack.cutAt (i, source.sliceNudge[i].load());
-            auto thumb = row.withTrimmedLeft (2.0f * cellWidth + 4.0f).withWidth (24.0f).reduced (0.0f, 6.0f);
+            auto thumb = row.withTrimmedLeft (textLeft + 4.0f).withWidth (24.0f).reduced (0.0f, 6.0f);
             g.setColour (juce::Colour (0xff0d0d10));
             g.fillRect (thumb);
             g.setColour (juce::Colour (0xff7f77dd).withAlpha (hidden ? 0.3f : 0.4f + 0.6f * source.sliceAlpha[i].load()));
@@ -175,7 +181,7 @@ public:
             g.setColour (juce::Colours::white.withAlpha (0.12f));
             g.drawRect (thumb, 1.0f);
 
-            auto text = row.withTrimmedLeft (2.0f * cellWidth + 34.0f).withTrimmedRight (8.0f);
+            auto text = row.withTrimmedLeft (textLeft + 34.0f).withTrimmedRight (8.0f);
             g.setColour (juce::Colours::white.withAlpha (hidden ? 0.35f : 0.85f));
             g.setFont (12.0f);
             g.drawText ("Slice " + juce::String (i + 1), text, juce::Justification::centredLeft);
@@ -183,6 +189,11 @@ public:
             juce::String detail;
             const int blend = source.sliceBlend[i].load();
             const int percent = juce::roundToInt (source.sliceAlpha[i].load() * 100.0f);
+            if (frozen)
+            {
+                const double at = source.sliceFrozenAt[i].load();
+                detail << (at >= 0.0 ? "frozen at " + juce::String (at, 2) + " s  " : juce::String ("frozen  "));
+            }
             if (blend != 0)
                 detail << scope::sliceBlendName (blend) << "  ";
             if (percent != 100)
@@ -263,6 +274,12 @@ public:
             dragColumn = 1;
             dragValue = source.sliceLocked[i].load();
         }
+        else if (cellOf (row, 2).contains (e.position))
+        {
+            source.freezeSlice (i, ! source.sliceFrozen[i].load());
+            dragColumn = 2;
+            dragValue = source.sliceFrozen[i].load();
+        }
         else
             select (i);
         repaint();
@@ -274,7 +291,13 @@ public:
             return;
         if (const int i = sliceAt ({ list.getX() + 1.0f, e.position.y }); i >= 0)
         {
-            (dragColumn == 0 ? source.sliceHidden : source.sliceLocked)[i].store (dragValue);
+            if (dragColumn == 2)
+            {
+                if (source.sliceFrozen[i].load() != dragValue)
+                    source.freezeSlice (i, dragValue);
+            }
+            else
+                (dragColumn == 0 ? source.sliceHidden : source.sliceLocked)[i].store (dragValue);
             pull();
         }
     }
@@ -301,7 +324,7 @@ public:
 
 private:
     static constexpr int topHeight = 84, headerHeight = 24, rowHeight = 28, bottomHeight = 32;
-    static constexpr float cellWidth = 30.0f;
+    static constexpr float cellWidth = 30.0f, textLeft = 3.0f * cellWidth;
 
     scope::SliceStack current() const { return scope::sliceStackOf ([this] (int index) { return source.get (index); }); }
 
@@ -396,6 +419,25 @@ private:
         {
             g.strokePath (eye, juce::PathStrokeType (1.0f));
             g.drawLine (c.x - 6.0f, c.y + 5.0f, c.x + 6.0f, c.y - 5.0f, 1.2f);
+        }
+    }
+
+    // A snowflake: three strokes through the middle, each with a tick at either end.
+    static void drawFrost (juce::Graphics& g, juce::Rectangle<float> cell)
+    {
+        const auto c = cell.getCentre();
+        for (int k = 0; k < 3; ++k)
+        {
+            const float a = juce::MathConstants<float>::pi * (0.5f + (float) k / 3.0f);
+            const juce::Point<float> d { std::cos (a), std::sin (a) };
+            g.drawLine ({ c - d * 6.5f, c + d * 6.5f }, 1.2f);
+            for (const float end : { -1.0f, 1.0f })
+            {
+                const auto tip = c + d * (4.5f * end);
+                const juce::Point<float> side { -d.y, d.x };
+                g.drawLine ({ tip, tip + (d * end + side) * 2.0f }, 1.0f);
+                g.drawLine ({ tip, tip + (d * end - side) * 2.0f }, 1.0f);
+            }
         }
     }
 

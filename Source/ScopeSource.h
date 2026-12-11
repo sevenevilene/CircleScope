@@ -1,5 +1,7 @@
 #pragma once
 
+#include <juce_core/juce_core.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -116,10 +118,18 @@ struct ScopeSource : ScopeParamSet
     // And each slice as a layer (the Viewer's Layers panel): its blend mode
     // (scope::SliceBlend), its opacity 0..1, whether it is hidden, and
     // whether it is locked, so that it can be neither moved nor changed.
+    // Frozen, its field stays as it was when it was frozen while the rest
+    // goes on moving (Frame::sliceHeld). sliceFrozenAt is the moment it
+    // stands at, on the Field lock's clock (fieldClockNow), so it is saved
+    // and the analyser draws the field of that moment again every frame,
+    // with the settings as they are now; -1 when it was frozen with no
+    // clock to go by, and the analyser keeps the frame it was frozen in.
     std::atomic<int> sliceBlend[maxSliceNudges];
     std::atomic<float> sliceAlpha[maxSliceNudges];
     std::atomic<bool> sliceHidden[maxSliceNudges];
     std::atomic<bool> sliceLocked[maxSliceNudges];
+    std::atomic<bool> sliceFrozen[maxSliceNudges];
+    std::atomic<double> sliceFrozenAt[maxSliceNudges];
 
     void resetSliceLayer (int i) noexcept
     {
@@ -127,6 +137,33 @@ struct ScopeSource : ScopeParamSet
         sliceAlpha[i].store (1.0f);
         sliceHidden[i].store (false);
         sliceLocked[i].store (false);
+        sliceFrozen[i].store (false);
+        sliceFrozenAt[i].store (-1.0);
+    }
+
+    // Freezes slice i at the moment shown now, or lets it go.
+    void freezeSlice (int i, bool on) noexcept
+    {
+        sliceFrozenAt[i].store (on ? fieldClockNow() : -1.0);
+        sliceFrozen[i].store (on);
+    }
+
+    // The Field lock's clock, for an owner with a timeline (the Viewer):
+    // where the locked picture is, in seconds of real time, which Field
+    // speed makes a slow motion of. Below 0 it goes by the wall clock, as
+    // in the plugin. fieldTimeFromMs above 0: it is playing, from
+    // fieldTimeAt at that moment (juce::Time::getMillisecondCounterHiRes),
+    // so the analyser moves it on smoothly by itself.
+    std::atomic<double> fieldTimeAt { -1.0 }, fieldTimeFromMs { 0.0 };
+
+    // Where that clock is now, in seconds; -1 with no timeline.
+    double fieldClockNow() const noexcept
+    {
+        const double at = fieldTimeAt.load();
+        if (at < 0.0)
+            return -1.0;
+        const double from = fieldTimeFromMs.load();
+        return at + (from > 0.0 ? std::max (0.0, juce::Time::getMillisecondCounterHiRes() - from) * 0.001 : 0.0);
     }
 
     ScopeSource()
