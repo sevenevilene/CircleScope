@@ -109,10 +109,34 @@ struct ScopeSource : ScopeParamSet
     std::atomic<float> sliceNudge[maxSliceNudges];
     std::atomic<int> sliceSelected { -1 };
 
+    // And each slice's own thickness, half of it in the same fractions (1:
+    // as deep as the block), or -1 while it goes by Thickness (Slices.h).
+    std::atomic<float> sliceThickness[maxSliceNudges];
+
+    // And each slice as a layer (the Viewer's Layers panel): its blend mode
+    // (scope::SliceBlend), its opacity 0..1, whether it is hidden, and
+    // whether it is locked, so that it can be neither moved nor changed.
+    std::atomic<int> sliceBlend[maxSliceNudges];
+    std::atomic<float> sliceAlpha[maxSliceNudges];
+    std::atomic<bool> sliceHidden[maxSliceNudges];
+    std::atomic<bool> sliceLocked[maxSliceNudges];
+
+    void resetSliceLayer (int i) noexcept
+    {
+        sliceBlend[i].store (0);
+        sliceAlpha[i].store (1.0f);
+        sliceHidden[i].store (false);
+        sliceLocked[i].store (false);
+    }
+
     ScopeSource()
     {
+        for (int i = 0; i < maxSliceNudges; ++i)
+            resetSliceLayer (i);
         for (auto& nudge : sliceNudge)
             nudge.store (0.0f);
+        for (auto& thickness : sliceThickness)
+            thickness.store (-1.0f);
         for (int i = 0; i < scope::fieldCurvePoints; ++i)
         {
             fieldCurve[i].store (0.15f + 0.7f * (float) i / (float) (scope::fieldCurvePoints - 1));

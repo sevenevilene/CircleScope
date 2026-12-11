@@ -124,6 +124,9 @@ namespace scope
         float show[fieldCurvePoints] {};         // how visible a point is by how strongly the wave swings there: 0..1, from still to full
         float sliceNudge[16] {};                 // how far each slice has been moved by hand (Slices.h)
         int sliceSelected = -1;                  // and the one to pick out, if any
+        float sliceThickness[16] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };   // each one's own, or -1
+        int sliceBlend[16] {};                   // each one's blend mode (SliceBlend)
+        float sliceAlpha[16] { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };   // and opacity, 0 when it is hidden
 
         void clear()
         {

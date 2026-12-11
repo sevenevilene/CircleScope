@@ -352,6 +352,12 @@ volume or the planes, and they live with the sound like the rest. **Depth**,
 spread them evenly through the block; the strip below moves each one by
 hand: drag a slice to cut it at another depth, double-click it to put it
 back, drag elsewhere to move them all, double-click there to put all back.
+Each slice in the strip is as wide as the slab of the block it holds, the
+field averaged through it: drag its left or right edge (the cursor turns
+to a left-right arrow) to make it thicker, up to the whole block's depth
+with all of the volume in that one plane, or thinner, down to a flat cut.
+Until then it goes by **Thickness** below; double-click an edge to put it
+back to that.
 The slice under the mouse is picked out on the screen. Where a slice is cut
 is apart from where it is shown: **Gap** at 100 % shows each where it was
 cut, more spreads them apart to see between them, 0 lays them all on one
@@ -382,6 +388,20 @@ a toolbar along the top saves an image, a volume, the slices or the recipe
 (S, V and X do the first three), and a status bar along the bottom says
 what was saved and how fast it draws. File > Save Recipe As saves the
 recipe where you choose; double-click the picture for full screen.
+
+Under the controls the slices are **Layers**, as in GIMP or Photoshop, the
+front slice at the top. Each row has an eye, to show or hide that slice,
+and a lock, which keeps it from being moved in the strip or changed (drag
+down the eyes or the locks to set several). Select a row to give that
+slice a **Mode** and an **Opacity**: Normal, Dissolve (less opacity breaks
+it into grains instead of fading it), and GIMP's lighten, darken,
+contrast, compare and colour modes, Screen, Multiply, Overlay, Soft light,
+Difference, Hue and the rest. They mix each slice with the slices behind
+it as the picture is seen, after Brightness and Contrast; a slice is light
+on black, so the modes in which black would change what is behind act only
+where the slice is bright. Most of them show nothing over nothing, as in
+GIMP. The layers are saved with the session and in recipes, and stack.txt
+lists each saved slice's.
 
 ## CircleScope Wall
 
@@ -506,7 +526,8 @@ render to: add `video=HDMI-A-1:1920x1080@60D` to `/boot/firmware/cmdline.txt`.
 - `Source/ScopeComponent.*`: draws frames: OpenGL rendering (lines, the field shaders), layers, wall regions, previews
 - `Source/InstanceRegistry.h`: the instances in one host, for Sum with
 - `Source/PluginProcessor.*`, `PluginEditor.*`, `ControlPanel.h`, `FullScreenWindow.h`: the plugin
-- `Source/Slices.h`: the field as a stack of slices: where each is cut and shown
+- `Source/Slices.h`: the field as a stack of slices: where each is cut and shown, and their blend modes
+- `Source/SliceLayers.h`: the viewer's Layers panel: each slice's mode, opacity, eye and lock
 - `Source/Recipe.*`: a drawing as its sound and settings, saved and read back
 - `Source/Viewer/ViewerMain.cpp`: the viewer, which draws a recipe again with the plugin's editor
 - `Source/NetProtocol.h`, `NetSender.h`, `NetReceiver.h`: wire format, the plugin's sender, the receiver of walls and nodes

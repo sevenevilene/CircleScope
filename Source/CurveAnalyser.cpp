@@ -1,10 +1,16 @@
 #include "CurveAnalyser.h"
+#include "Slices.h"
 
 // The slices moved by hand, and the one picked out, as the controls have them.
 static void copySlices (scope::Frame& frame, const ScopeSource& source)
 {
     for (int i = 0; i < ScopeSource::maxSliceNudges; ++i)
+    {
         frame.sliceNudge[i] = juce::jlimit (-2.0f, 2.0f, source.sliceNudge[i].load());
+        frame.sliceThickness[i] = juce::jmin (1.0f, source.sliceThickness[i].load());
+        frame.sliceBlend[i] = juce::jlimit (0, scope::numSliceBlends - 1, source.sliceBlend[i].load());
+        frame.sliceAlpha[i] = source.sliceHidden[i].load() ? 0.0f : juce::jlimit (0.0f, 1.0f, source.sliceAlpha[i].load());
+    }
     frame.sliceSelected = source.sliceSelected.load();
 }
 

@@ -593,6 +593,7 @@ namespace
 
         uniform vec3 across;      // the axis a slab is thick along
         uniform float slab;       // half its thickness, in scene units; 0 is a flat cut
+        uniform float slabSteps;  // how many cuts it is averaged over, odd, 3 to 31 (slabStepsFor)
 
         vec4 slabAt (vec3 p)
         {
@@ -601,13 +602,15 @@ namespace
 
             vec3 light = vec3 (0.0);
             float solid = 0.0;
-            for (int i = 0; i < 7; ++i)
+            for (int i = 0; i < 31; ++i)
             {
-                vec4 c = cutAt (p + across * (slab * (float (i) / 3.0 - 1.0)));
+                if (float (i) >= slabSteps)
+                    break;
+                vec4 c = cutAt (p + across * (slab * (2.0 * float (i) / (slabSteps - 1.0) - 1.0)));
                 light += c.a * c.rgb;
                 solid += c.a;
             }
-            return vec4 (light / max (solid, 1.0e-5), solid / 7.0);
+            return vec4 (light / max (solid, 1.0e-5), solid / slabSteps);
         }
     )";
 
@@ -634,22 +637,147 @@ namespace
     // hides by how solid the field is and the opacity: the slices are
     // drawn from the back. Its edge is a thin line (with Guides on), so
     // that an empty slice still shows where it is.
+    //
+    // Each slice is a layer (the Viewer's Layers panel): its alpha scales
+    // it, and its blend mode (scope::SliceBlend) says how it is laid over
+    // the slices behind it. Normal and Dissolve are GL blending: the
+    // slice's light (premultiplied), or for Dissolve pixels each either
+    // whole (the field's colour at full strength, hiding by Opacity) or not
+    // there at all, kept where noise fixed to the screen's pixels, and
+    // different for each slice, is below how solid the slice is there.
+    //
+    // Every other mode is mixed here, as GIMP mixes layers, in the terms of
+    // the picture as it is seen: what is behind (a copy drawSlices makes of
+    // the slices so far) and the slice's light are each put through the
+    // layer's Brightness and Contrast as the blend shader will put them
+    // (the afterglow and the live beam each hold the slices, so the light
+    // there is twice theirs), mixed by the mode, and turned back into light
+    // by the same curve backwards. As in the blend shader, a slice is light
+    // on black, so the modes in which black would change what is behind
+    // only act as much as the slice is bright there; the slice's own
+    // opacity scales them all. The edge is drawn on its own, after, with
+    // rimOnly.
     const juce::String sliceFragmentShader = cutCommon + R"(
         uniform vec3 cutShift;    // from where the slice is shown to where it was cut
         uniform float opacity;
+        uniform float alpha;      // the slice's own, as a layer
+        uniform int blend;        // 0 light (Normal), 3 dissolved, 4 mixed here by
+        uniform int mode;         // scope::SliceBlend, with
+        uniform sampler2D below;  // what is behind it,
+        uniform vec2 belowSize;   // this many pixels,
+        uniform float exposure;   // as the layer's Brightness
+        uniform float contrast;   // and Contrast show it
+        uniform float seed;       // for dissolving, the slice's own
+        uniform float rimOnly;    // 1: only its edge, laid over normally
         uniform vec3 origin;      // the slice's centre, as shown
         uniform mat3 plane;       // and its right and up
         uniform float halfSide;   // half its side
         uniform vec3 rim;         // the colour of its edge
         varying vec3 where;
 
+        // Light as it is seen, 0..1, and back.
+        vec3 shown (vec3 light) { return pow (1.0 - exp (-2.0 * exposure * max (light, 0.0)), vec3 (contrast)); }
+        vec3 lightOf (vec3 seen)
+        {
+            return -log (1.0 - pow (clamp (seen, 0.0, 0.999), vec3 (1.0 / contrast))) / (2.0 * exposure);
+        }
+
+        float burnOf (float d, float s)  { return s <= 0.0 ? (d >= 1.0 ? 1.0 : 0.0) : 1.0 - min (1.0, (1.0 - d) / s); }
+        float dodgeOf (float d, float s) { return s >= 1.0 ? (d <= 0.0 ? 0.0 : 1.0) : min (1.0, d / (1.0 - s)); }
+
+        // One channel of what is behind, d, and of the slice, s, both 0..1.
+        float mixOne (float d, float s)
+        {
+            if (mode == 1)  return min (1.0, d + s);                                                          // add
+            if (mode == 2)  return d + s - d * s;                                                             // screen
+            if (mode == 3)  return max (d, s);                                                                // lighten only
+            if (mode == 4)  return d * s;                                                                     // multiply
+            if (mode == 5)  return min (d, s);                                                                // darken only
+            if (mode == 6)  return max (0.0, d - s);                                                          // subtract
+            if (mode == 8)  return d < 0.5 ? 2.0 * d * s : 1.0 - 2.0 * (1.0 - d) * (1.0 - s);                 // overlay
+            if (mode == 9)                                                                                    // soft light
+            {
+                float g = d <= 0.25 ? ((16.0 * d - 12.0) * d + 4.0) * d : sqrt (d);
+                return s <= 0.5 ? d - (1.0 - 2.0 * s) * d * (1.0 - d) : d + (2.0 * s - 1.0) * (g - d);
+            }
+            if (mode == 10) return s < 0.5 ? 2.0 * d * s : 1.0 - 2.0 * (1.0 - d) * (1.0 - s);                 // hard light
+            if (mode == 11) return dodgeOf (d, s);
+            if (mode == 12) return burnOf (d, s);
+            if (mode == 13) return max (0.0, d + s - 1.0);                                                    // linear burn
+            if (mode == 14) return s < 0.5 ? burnOf (d, 2.0 * s) : dodgeOf (d, 2.0 * s - 1.0);               // vivid light
+            if (mode == 15) return s < 0.5 ? min (d, 2.0 * s) : max (d, 2.0 * s - 1.0);                       // pin light
+            if (mode == 16) return clamp (d + 2.0 * s - 1.0, 0.0, 1.0);                                       // linear light
+            if (mode == 17) return d + s >= 1.0 ? 1.0 : 0.0;                                                  // hard mix
+            if (mode == 18) return abs (d - s);                                                               // difference
+            if (mode == 19) return d + s - 2.0 * d * s;                                                       // exclusion
+            if (mode == 20) return min (1.0, d / max (s, 1.0e-3));                                            // divide
+            if (mode == 21) return clamp (d - s + 0.5, 0.0, 1.0);                                             // grain extract
+            if (mode == 22) return clamp (d + s - 0.5, 0.0, 1.0);                                             // grain merge
+            return s;
+        }
+
+        // Hue, saturation, colour and luminosity, as the W3C's compositing has them.
+        float lumOf (vec3 c) { return dot (c, vec3 (0.3, 0.59, 0.11)); }
+        vec3 clipped (vec3 c)
+        {
+            float l = lumOf (c), n = min (c.r, min (c.g, c.b)), x = max (c.r, max (c.g, c.b));
+            if (n < 0.0) c = l + (c - l) * l / max (l - n, 1.0e-5);
+            if (x > 1.0) c = l + (c - l) * (1.0 - l) / max (x - l, 1.0e-5);
+            return c;
+        }
+        vec3 withLum (vec3 c, float l) { return clipped (c + (l - lumOf (c))); }
+        float satOf (vec3 c) { return max (c.r, max (c.g, c.b)) - min (c.r, min (c.g, c.b)); }
+        vec3 withSat (vec3 c, float s)
+        {
+            float n = min (c.r, min (c.g, c.b)), x = max (c.r, max (c.g, c.b));
+            return x > n ? (c - n) * s / (x - n) : vec3 (0.0);
+        }
+
+        vec3 mixed (vec3 d, vec3 s)
+        {
+            if (mode == 23) return withLum (withSat (s, satOf (d)), lumOf (d));   // hue
+            if (mode == 24) return withLum (withSat (d, satOf (s)), lumOf (d));   // saturation
+            if (mode == 25) return withLum (s, lumOf (d));                        // colour
+            if (mode == 26) return withLum (d, lumOf (s));                        // luminosity
+            return vec3 (mixOne (d.r, s.r), mixOne (d.g, s.g), mixOne (d.b, s.b));
+        }
+
         void main()
         {
+            if (rimOnly > 0.5)
+            {
+                vec3 d = where - origin;
+                float edge = 1.0 - max (abs (dot (d, plane[0])), abs (dot (d, plane[1]))) / halfSide;
+                float line = 1.0 - smoothstep (0.0, 0.006, edge);
+                gl_FragColor = vec4 (line * rim, 0.5 * line * max (rim.r, max (rim.g, rim.b)));
+                return;
+            }
+
             vec4 c = slabAt (where + cutShift);
-            vec3 d = where - origin;
-            float edge = 1.0 - max (abs (dot (d, plane[0])), abs (dot (d, plane[1]))) / halfSide;
-            float line = 1.0 - smoothstep (0.0, 0.006, edge);
-            gl_FragColor = vec4 (c.a * c.rgb + line * rim, max (opacity * c.a, 0.5 * line * max (rim.r, max (rim.g, rim.b))));
+            float a = c.a * alpha;
+            if (blend == 4)
+            {
+                // Mixed as seen; what is behind changes only by as much as
+                // the mix changes how it is seen, so light past what the
+                // curve can show is kept.
+                vec4 b = texture2D (below, gl_FragCoord.xy / belowSize);
+                vec3 d = shown (b.rgb), l = shown (c.a * c.rgb);
+                vec3 r = mixed (d, l);
+                if (! (mode == 1 || mode == 2 || mode == 3 || mode == 6 || mode == 11 || mode == 18 || mode == 19))
+                    r = mix (d, r, clamp (max (l.r, max (l.g, l.b)), 0.0, 1.0));
+                r = mix (d, r, alpha);
+                gl_FragColor = vec4 (max (b.rgb + lightOf (r) - lightOf (d), 0.0), b.a + opacity * a * (1.0 - b.a));
+            }
+            else if (blend == 3)
+            {
+                vec2 p = floor (gl_FragCoord.xy) + vec2 (seed * 37.0, seed * 91.0);
+                float noise = fract (sin (dot (p, vec2 (12.9898, 78.233))) * 43758.5453);
+                if (noise >= a)
+                    discard;
+                gl_FragColor = vec4 (c.rgb, opacity);
+            }
+            else
+                gl_FragColor = vec4 (a * c.rgb, opacity * a);
         }
     )";
 
@@ -799,7 +927,7 @@ public:
 
     ~LayerRenderer()
     {
-        for (auto* target : { &accumTarget, &currentTarget, &blurTempTarget, &blurTarget, &volumeTarget, &sliceTarget })
+        for (auto* target : { &accumTarget, &currentTarget, &blurTempTarget, &blurTarget, &volumeTarget, &sliceTarget, &sliceBelow })
             target->release();
         for (auto texture : { fieldTexture, spectrumTexture })
             if (texture != 0)
@@ -837,6 +965,7 @@ private:
 
     RenderTarget volumeTarget;                       // the field as a volume, at half resolution
     RenderTarget sliceTarget;                        // or as slices, at full resolution
+    RenderTarget sliceBelow;                         // and the slices behind one that has to see them (SliceBlend)
 
     GLuint fieldTexture = 0;                         // the sources' waves, one row each
     GLuint spectrumTexture = 0;                      // or their spectrograms, one under the other
@@ -1602,6 +1731,14 @@ float ScopeComponent::LayerRenderer::volumeHalfSide() const
     return juce::jmin (bound, 2.0f);
 }
 
+// How many cuts a slab is averaged over: more the thicker it is, so that a
+// slab as deep as the block (halfSide either side) still looks smooth.
+static float slabStepsFor (float slab, float halfSide)
+{
+    const float fraction = juce::jlimit (0.0f, 1.0f, slab / juce::jmax (1.0e-5f, halfSide));
+    return (float) (7 + 2 * juce::roundToInt (12.0f * fraction));
+}
+
 void ScopeComponent::LayerRenderer::drawVoxels (float halfSide, float depth, const scope::Mat3& axes, float slab)
 {
     auto& shader = *owner.voxelShader;
@@ -1612,6 +1749,7 @@ void ScopeComponent::LayerRenderer::drawVoxels (float halfSide, float depth, con
     shader.setUniformMat3 ("cutAxes", axes.m, 1, GL_FALSE);
     shader.setUniform ("across", axes.m[6], axes.m[7], axes.m[8]);
     shader.setUniform ("slab", slab);
+    shader.setUniform ("slabSteps", slabStepsFor (slab, halfSide));
     owner.drawFullScreen (shader);
     bindTexture (0, 0);
 }
@@ -1635,8 +1773,9 @@ void ScopeComponent::LayerRenderer::drawSlices (const PanelPlacement& p, const s
     shader.setUniformMat3 ("plane", axes.m, 1, GL_FALSE);
     shader.setUniform ("halfSide", half);
     shader.setUniform ("across", along.x, along.y, along.z);
-    shader.setUniform ("slab", stack.halfThickness() * half);
     shader.setUniform ("opacity", juce::jlimit (0.0f, 1.0f, stack.opacity));
+    shader.setUniform ("exposure", baseExposure * look.brightness);
+    shader.setUniform ("contrast", look.contrast);
 
     // Where the eye is in the scene: the camera turned back, its transpose.
     scope::Mat3 back;
@@ -1673,14 +1812,63 @@ void ScopeComponent::LayerRenderer::drawSlices (const PanelPlacement& p, const s
         const float shownAt = slice.at * half, shift = (slice.cut - slice.at) * half;
         shader.setUniform ("origin", along.x * shownAt, along.y * shownAt, along.z * shownAt);
         shader.setUniform ("cutShift", along.x * shift, along.y * shift, along.z * shift);
+        const float slab = stack.halfThicknessOf (frame->sliceThickness[slice.index]) * half;
+        shader.setUniform ("slab", slab);
+        shader.setUniform ("slabSteps", slabStepsFor (slab, half));
+
+        // The slice as a layer, by its blend mode; hidden, only its edge.
+        if (const float alpha = frame->sliceAlpha[slice.index]; alpha > 0.0f)
+        {
+            int kind = 0;
+            const int mode = frame->sliceBlend[slice.index];
+            glBlendEquation (GL_FUNC_ADD);
+            if (! scope::sliceBlendReadsBelow (mode))
+            {
+                glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                kind = mode == (int) scope::SliceBlend::dissolve ? 3 : 0;
+            }
+            else
+            {
+                // The rest see what is behind: the slices so far, copied,
+                // and the shader gives the result itself.
+                sliceBelow.ensure (sliceTarget.width, sliceTarget.height);
+                glBindFramebuffer (GL_READ_FRAMEBUFFER, sliceTarget.fbo);
+                glBindFramebuffer (GL_DRAW_FRAMEBUFFER, sliceBelow.fbo);
+                glBlitFramebuffer (0, 0, sliceTarget.width, sliceTarget.height, 0, 0, sliceTarget.width, sliceTarget.height,
+                                   GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                sliceTarget.bind();
+                shader.setUniform ("below", (GLint) 3);
+                shader.setUniform ("belowSize", (float) sliceTarget.width, (float) sliceTarget.height);
+                bindTexture (3, sliceBelow.texture);
+                glActiveTexture (GL_TEXTURE0);
+                glBlendFunc (GL_ONE, GL_ZERO);
+                kind = 4;
+            }
+            shader.setUniform ("mode", (GLint) frame->sliceBlend[slice.index]);
+            shader.setUniform ("alpha", alpha);
+            shader.setUniform ("blend", (GLint) kind);
+            shader.setUniform ("seed", (float) slice.index + 1.0f);
+            shader.setUniform ("rimOnly", 0.0f);
+            owner.drawVertices (owner.vertices, position, -1);
+        }
+
+        float rim[3] { 0.0f, 0.0f, 0.0f };
         if (slice.index == frame->sliceSelected)
-            shader.setUniform ("rim", 0.5f, 0.47f, 0.87f);
+            rim[0] = 0.5f, rim[1] = 0.47f, rim[2] = 0.87f;
         else if (guides)
-            shader.setUniform ("rim", 0.09f, 0.09f, 0.1f);
-        else
-            shader.setUniform ("rim", 0.0f, 0.0f, 0.0f);
-        owner.drawVertices (owner.vertices, position, -1);
+            rim[0] = rim[1] = 0.09f, rim[2] = 0.1f;
+        if (rim[0] > 0.0f)
+        {
+            glBlendEquation (GL_FUNC_ADD);
+            glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            shader.setUniform ("rim", rim[0], rim[1], rim[2]);
+            shader.setUniform ("rimOnly", 1.0f);
+            owner.drawVertices (owner.vertices, position, -1);
+        }
     }
+    glBlendEquation (GL_FUNC_ADD);
+    glBlendFunc (GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    bindTexture (3, 0);
     bindTexture (0, 0);
 }
 
@@ -1991,7 +2179,7 @@ void ScopeComponent::saveWantedSlices (GLuint screenFbo, int w, int h)
     const auto found = std::find_if (layers.begin(), layers.end(), [] (const auto& layer) { return layer->hasVolume() && layer->look.slices.count > 0; });
     const bool there = voxelShader != nullptr && found != layers.end();
 
-    struct Cut { int index; float cut, shown; std::vector<juce::uint8> pixels; };
+    struct Cut { int index; float cut, shown, half; int blend; float alpha; std::vector<juce::uint8> pixels; };   // half: half its thickness; blend, alpha: as a layer
     auto cuts = std::make_shared<std::vector<Cut>>();
     scope::SliceStack stack;
     float half = 1.0f;
@@ -2010,9 +2198,10 @@ void ScopeComponent::saveWantedSlices (GLuint screenFbo, int w, int h)
         for (int i = 0; i < stack.count; ++i)
         {
             const float cut = stack.cutAt (i, layer.frame->sliceNudge[i]);
-            cuts->push_back ({ i, cut, stack.shownAt (i, cut), std::vector<juce::uint8> ((size_t) n * n * 4) });
+            const float own = stack.halfThicknessOf (layer.frame->sliceThickness[i]);
+            cuts->push_back ({ i, cut, stack.shownAt (i, cut), own, layer.frame->sliceBlend[i], layer.frame->sliceAlpha[i], std::vector<juce::uint8> ((size_t) n * n * 4) });
             target.bind();
-            (*found)->drawVoxels (half, cut * half, axes, stack.halfThickness() * half);
+            (*found)->drawVoxels (half, cut * half, axes, own * half);
             glReadPixels (0, 0, n, n, GL_RGBA, GL_UNSIGNED_BYTE, cuts->back().pixels.data());
         }
         target.release();
@@ -2037,14 +2226,17 @@ void ScopeComponent::saveWantedSlices (GLuint screenFbo, int w, int h)
              << "and its alpha how solid the field is there: put it over black to see it as on the screen.\n\n"
              << "Cut along: " << axisNames[juce::jlimit (0, 2, stack.axis)] << "\n"
              << "Slices: " << stack.count << "\n"
-             << "Thickness: " << (stack.thickness > 0.0f ? juce::String (2.0f * stack.halfThickness() * half, 4) + " plane units, the field averaged over it" : juce::String ("flat cuts")) << "\n"
+             << "Thickness: each slice's below, in plane units, the field averaged over it (0: a flat cut)\n"
              << "Gap: " << juce::String (stack.gap * 100.0f, 1) << " %" << (stack.even ? ", stacked evenly" : "") << "\n\n"
              << "Depths are from -1 (the back of the block) to 1 (its front), and in plane units.\n\n"
-             << "slice  file           cut at              shown at\n";
+             << "Each slice is saved whole; its layer (mode, and opacity, 0 if hidden) says how it is laid over those behind it.\n\n"
+             << "slice  file           cut at              shown at            thickness  layer\n";
         for (const auto& c : *cuts)
             text << juce::String (c.index + 1).paddedLeft (' ', 5) << "  slice " << juce::String (c.index + 1).paddedLeft ('0', 2) << ".png   "
                  << juce::String (c.cut, 4).paddedLeft (' ', 7) << " (" << juce::String (c.cut * half, 4).paddedLeft (' ', 7) << ")   "
-                 << juce::String (c.shown, 4).paddedLeft (' ', 7) << " (" << juce::String (c.shown * half, 4).paddedLeft (' ', 7) << ")\n";
+                 << juce::String (c.shown, 4).paddedLeft (' ', 7) << " (" << juce::String (c.shown * half, 4).paddedLeft (' ', 7) << ")   "
+                 << juce::String (2.0f * c.half * half, 4).paddedLeft (' ', 7) << "    "
+                 << scope::sliceBlendName (c.blend) << " " << juce::roundToInt (c.alpha * 100.0f) << " %\n";
         saved = saved && folder.getChildFile ("stack.txt").replaceWithText (text);
 
         for (const auto& c : *cuts)

@@ -33,6 +33,7 @@ CircleScopeEditor::CircleScopeEditor (CircleScopeProcessor& p)
     scrubber.onChange = [this] { showScrubState(); };
     scope.setFineWhen ([this] { const auto& s = scopeProcessor.source; return s.frozen.load() || s.held.load() > 0; });   // standing still, it has the time
     controls.onHeightChanged = [this] { resized(); };
+    controls.keepFoldingAs ("pluginFolded");
     controls.onSaveSlices = [this] { scope.saveSlices (ScopeComponent::newImageFile (" slices")); };
 
     scope.addAndMakeVisible (recipeButton);

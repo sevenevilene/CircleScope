@@ -309,6 +309,13 @@ void CircleScopeProcessor::getStateInformation (juce::MemoryBlock& destData)
         nudges.add (juce::String (value.load(), 4));
     state.setProperty ("sliceNudge", nudges.joinIntoString (","), nullptr);
 
+    // And each one's own thickness (-1: as Thickness says).
+    juce::StringArray thicknesses;
+    for (auto& value : source.sliceThickness)
+        thicknesses.add (juce::String (value.load(), 4));
+    state.setProperty ("sliceThickness", thicknesses.joinIntoString (","), nullptr);
+    state.setProperty ("sliceLayers", sliceLayersToText (source), nullptr);
+
     // The scene's colour scale: every instance saves a copy, and the one
     // changed last wins when they are loaded (ColourScale.h).
     state.setProperty ("colourScale", scope::SceneColours::get().read().toString(), nullptr);
@@ -320,6 +327,31 @@ void CircleScopeProcessor::getStateInformation (juce::MemoryBlock& destData)
 
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
+}
+
+juce::String CircleScopeProcessor::sliceLayersToText (const ScopeSource& source)
+{
+    juce::StringArray layers;
+    for (int k = 0; k < ScopeSource::maxSliceNudges; ++k)
+        layers.add (juce::String (source.sliceBlend[k].load()) + "/" + juce::String (source.sliceAlpha[k].load(), 3)
+                    + "/" + juce::String ((int) source.sliceHidden[k].load()) + "/" + juce::String ((int) source.sliceLocked[k].load()));
+    return layers.joinIntoString (",");
+}
+
+void CircleScopeProcessor::sliceLayersFromText (ScopeSource& source, const juce::String& text)
+{
+    const auto layers = juce::StringArray::fromTokens (text, ",", "");
+    for (int k = 0; k < ScopeSource::maxSliceNudges; ++k)
+    {
+        source.resetSliceLayer (k);
+        const auto parts = juce::StringArray::fromTokens (k < layers.size() ? layers[k] : juce::String(), "/", "");
+        if (parts.size() < 4)
+            continue;
+        source.sliceBlend[k].store (juce::jlimit (0, scope::numSliceBlends - 1, parts[0].getIntValue()));
+        source.sliceAlpha[k].store (juce::jlimit (0.0f, 1.0f, parts[1].getFloatValue()));
+        source.sliceHidden[k].store (parts[2].getIntValue() != 0);
+        source.sliceLocked[k].store (parts[3].getIntValue() != 0);
+    }
 }
 
 void CircleScopeProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -350,6 +382,14 @@ void CircleScopeProcessor::setStateInformation (const void* data, int sizeInByte
             const auto nudges = juce::StringArray::fromTokens (apvts.state["sliceNudge"].toString(), ",", "");
             for (int k = 0; k < ScopeSource::maxSliceNudges; ++k)
                 source.sliceNudge[k].store (k < nudges.size() ? juce::jlimit (-2.0f, 2.0f, nudges[k].getFloatValue()) : 0.0f);
+
+            const auto thicknesses = juce::StringArray::fromTokens (apvts.state["sliceThickness"].toString(), ",", "");
+            for (int k = 0; k < ScopeSource::maxSliceNudges; ++k)
+            {
+                const float own = k < thicknesses.size() ? thicknesses[k].getFloatValue() : -1.0f;
+                source.sliceThickness[k].store (own < 0.0f ? -1.0f : juce::jmin (1.0f, own));
+            }
+            sliceLayersFromText (source, apvts.state["sliceLayers"].toString());
 
             if (scope::ColourScale scale; scale.fromString (apvts.state["colourScale"].toString()))
                 scope::SceneColours::get().offer (scale, apvts.state["colourScaleChanged"].toString().getLargeIntValue());

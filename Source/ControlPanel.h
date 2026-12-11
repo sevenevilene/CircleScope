@@ -102,6 +102,12 @@ private:
 // place. Drag anywhere else to move them all (Slice centre), and
 // double-click there to put every one back. The slice under the mouse is
 // picked out on the screen too.
+//
+// Each slice is as wide as the slab of the block it holds (Slices.h):
+// drag its left or right edge (the cursor turns to a left-right arrow) to
+// make it thicker or thinner, down to a flat cut. Until an edge is dragged
+// a slice goes by Thickness, with the rest; double-click an edge to put
+// it back to that. A slice locked in the Viewer's Layers panel stays put.
 class SliceEditor : public juce::Component,
                     public juce::SettableTooltipClient,
                     private juce::Timer
@@ -146,6 +152,18 @@ public:
             g.drawLine (xOf (cut), mid - 4.0f, xOf (shown), area.getBottom() - 6.0f, 1.0f);
             g.setColour (colour);
             g.fillRect (xOf (shown) - 1.0f, area.getBottom() - 10.0f, 2.0f, 8.0f);
+
+            // The slab it holds, its edges to drag, and its handle.
+            const auto [left, right] = edgesOf (stack, i);
+            const juce::Rectangle<float> slab (left, area.getY() + 4.0f, right - left, mid - area.getY() - 6.0f);
+            const bool own = source.sliceThickness[i].load() >= 0.0f;
+            g.setColour (colour.withAlpha (0.18f));
+            g.fillRoundedRectangle (slab, 2.0f);
+            const bool edgePicked = i == hoverEdge || (i == dragging && resizing);
+            g.setColour (colour.withAlpha (edgePicked ? 1.0f : own ? 0.75f : 0.4f));
+            g.fillRect (slab.getX(), slab.getY(), 2.0f, slab.getHeight());
+            g.fillRect (slab.getRight() - 2.0f, slab.getY(), 2.0f, slab.getHeight());
+            g.setColour (colour);
             g.fillRoundedRectangle (xOf (cut) - 6.0f, area.getY() + 6.0f, 12.0f, mid - area.getY() - 10.0f, 2.0f);
             g.setColour (juce::Colours::black);
             g.drawText (juce::String (i + 1), juce::Rectangle<float> (xOf (cut) - 8.0f, area.getY() + 6.0f, 16.0f, mid - area.getY() - 10.0f),
@@ -160,12 +178,30 @@ public:
             g.drawText ("back  to  front", text, juce::Justification::topRight);
     }
 
-    void mouseMove (const juce::MouseEvent& e) override { pick (sliceAt (e.position.x)); }
-    void mouseExit (const juce::MouseEvent&) override { if (dragging < 0) pick (-1); }
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const auto hit = hitAt (e.position.x);
+        hoverEdge = hit.edge ? hit.index : -1;
+        setMouseCursor (hit.edge ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        pick (hit.index);
+    }
+
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        if (dragging < 0)
+        {
+            hoverEdge = -1;
+            pick (-1);
+        }
+    }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        dragging = sliceAt (e.position.x);
+        const auto hit = hitAt (e.position.x);
+        if (hit.index >= 0 && source.sliceLocked[hit.index].load())
+            return;   // locked in the Layers panel
+        dragging = hit.index;
+        resizing = hit.edge;
         pick (dragging);
         if (dragging < 0 && centre != nullptr)
         {
@@ -179,7 +215,16 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override
     {
         const auto stack = current();
-        if (dragging >= 0 && dragging < stack.count)
+        if (dragging >= 0 && dragging < stack.count && resizing)
+        {
+            // As far from the slice's middle as the edge is dragged; within
+            // its handle, a flat cut.
+            const float cut = cutOf (stack, dragging);
+            const float away = std::abs (e.position.x - xOf (cut));
+            const float half = away <= handleHalf ? 0.0f : juce::jmin (1.0f, std::abs (placeOf (e.position.x) - cut));
+            source.sliceThickness[dragging].store (half);
+        }
+        else if (dragging >= 0 && dragging < stack.count)
         {
             const float at = juce::jlimit (-1.0f, 1.0f, placeOf (e.position.x));
             source.sliceNudge[dragging].store (juce::jlimit (-2.0f, 2.0f, at - (stack.centre + stack.range * stack.evenPlace (dragging))));
@@ -197,15 +242,28 @@ public:
         if (movingAll)
             centre->endChangeGesture();
         movingAll = false;
+        resizing = false;
         dragging = -1;
-        pick (contains (e.getPosition()) ? sliceAt (e.position.x) : -1);
+        if (contains (e.getPosition()))
+            mouseMove (e);
+        else
+            pick (-1);
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        const int i = sliceAt (e.position.x);
+        const auto hit = hitAt (e.position.x);
+        if (hit.index >= 0 && source.sliceLocked[hit.index].load())
+            return;
+        if (hit.edge)
+        {
+            source.sliceThickness[hit.index].store (-1.0f);
+            repaint();
+            return;
+        }
+        const int i = hit.index;
         for (int k = 0; k < ScopeSource::maxSliceNudges; ++k)
-            if (i < 0 || k == i)
+            if ((i < 0 || k == i) && ! source.sliceLocked[k].load())
                 source.sliceNudge[k].store (0.0f);
         repaint();
     }
@@ -217,21 +275,44 @@ private:
     float xOf (float place) const { return 24.0f + (place + 1.0f) * 0.5f * ((float) getWidth() - 48.0f); }
     float placeOf (float x) const { return (x - 24.0f) / juce::jmax (1.0f, (float) getWidth() - 48.0f) * 2.0f - 1.0f; }
 
-    // The slice whose handle is nearest x, if one is near enough; the
-    // nearest in the stack's order when two are on top of each other.
-    int sliceAt (float x) const
+    static constexpr float handleHalf = 6.0f;   // half a handle's width
+
+    // Where slice i's slab begins and ends on the strip: never inside its handle.
+    std::pair<float, float> edgesOf (const scope::SliceStack& stack, int i) const
+    {
+        const float cut = cutOf (stack, i), half = stack.halfThicknessOf (source.sliceThickness[i].load());
+        const float centreX = xOf (cut);
+        return { juce::jmin (xOf (cut - half), centreX - handleHalf), juce::jmax (xOf (cut + half), centreX + handleHalf) };
+    }
+
+    // What is at x: a slice's handle, nearest first, or failing that the
+    // edge of a slice's slab, to drag (edge); index -1 if neither.
+    struct Hit { int index = -1; bool edge = false; };
+
+    Hit hitAt (float x) const
     {
         const auto stack = current();
-        int best = -1;
-        float bestAway = 8.0f;
+        Hit best;
+        float bestAway = handleHalf - 1.0f;
         for (int i = 0; i < stack.count; ++i)
-        {
-            const float away = std::abs (xOf (cutOf (stack, i)) - x);
-            if (away < bestAway)
+            if (const float away = std::abs (xOf (cutOf (stack, i)) - x); away < bestAway)
             {
-                best = i;
+                best = { i, false };
                 bestAway = away;
             }
+        if (best.index >= 0)
+            return best;
+
+        bestAway = 5.0f;
+        for (int i = 0; i < stack.count; ++i)
+        {
+            const auto [left, right] = edgesOf (stack, i);
+            for (const float edge : { left, right })
+                if (const float away = std::abs (edge - x); away < bestAway)
+                {
+                    best = { i, true };
+                    bestAway = away;
+                }
         }
         return best;
     }
@@ -251,8 +332,8 @@ private:
 
     ScopeSource& source;
     juce::RangedAudioParameter* centre;
-    int hover = -1, dragging = -1;
-    bool movingAll = false;
+    int hover = -1, hoverEdge = -1, dragging = -1;
+    bool movingAll = false, resizing = false;
     float startCentre = 0.0f;
 };
 
@@ -318,10 +399,22 @@ public:
         for (int i = 0; i < numSections; ++i)
         {
             auto& heading = headings[(size_t) i];
-            heading.setText (sectionNames[i], juce::dontSendNotification);
+            heading.name = sectionNames[i];
             heading.setFont (juce::FontOptions (11.0f, juce::Font::bold));
             heading.setColour (juce::Label::textColourId, juce::Colour (0xff9d97e8));
-            heading.setInterceptsMouseClicks (false, false);
+            heading.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            heading.setTooltip ("Click to fold or unfold this group");
+            heading.onClick = [this, i]
+            {
+                collapsed[(size_t) i] = ! collapsed[(size_t) i];
+                headings[(size_t) i].show (collapsed[(size_t) i]);
+                resized();
+                if (onHeightChanged)
+                    onHeightChanged();
+                if (onFoldedChanged)
+                    onFoldedChanged();
+            };
+            heading.show (false);
             addChildComponent (heading);
         }
 
@@ -416,7 +509,9 @@ public:
         sliceEvenButton.setTooltip ("Slices: show them evenly spaced, like sheets in a stack, whatever depths they were cut at");
         saveSlicesButton.setTooltip ("Save every slice as a PNG, with the field's colour and how solid it is as its alpha, and a stack.txt of where each was cut and shown, in Pictures/CircleScope (also X on the scope)");
         saveSlicesButton.onClick = [this] { if (onSaveSlices) onSaveSlices(); };
-        sliceEditor.setTooltip ("Slices: the block from its back (left) to its front (right). Above, where each slice is cut: drag one to move it, double-click it to put it back. Drag elsewhere to move them all, double-click there to put all back. Below, where each is shown");
+        sliceEditor.setTooltip ("Slices: the block from its back (left) to its front (right). Above, where each slice is cut: drag one to move it, double-click it to put it back. "
+                                "Drag a slice's left or right edge to make the slab it holds thicker or thinner, double-click an edge to go by Thickness again. "
+                                "Drag elsewhere to move them all, double-click there to put all back. Below, where each is shown");
         slices.slider.onValueChange = [this] { updateVisibility(); };
         sliceAxisAttachment = std::make_unique<ComboAttachment> (apvts, "sliceaxis", sliceAxisBox);
         sliceEvenAttachment = std::make_unique<ButtonAttachment> (apvts, "sliceeven", sliceEvenButton);
@@ -468,24 +563,54 @@ public:
                 slider->setScrollWheelEnabled (! column);
 
         for (auto& heading : headings)
-            heading.setVisible (false);   // the column's layout shows the ones it has
+            heading.setVisible (false);   // the layout shows the ones it has
         resized();
         if (onHeightChanged)
             onHeightChanged();
     }
 
+    // The folded sections, by heading. onFoldedChanged says when one was
+    // folded or unfolded.
+    juce::StringArray getFoldedSections() const
+    {
+        juce::StringArray names;
+        for (int i = 0; i < numSections; ++i)
+            if (collapsed[(size_t) i])
+                names.add (headings[(size_t) i].name);
+        return names;
+    }
+
+    void setFoldedSections (const juce::StringArray& names)
+    {
+        for (int i = 0; i < numSections; ++i)
+        {
+            collapsed[(size_t) i] = names.contains (headings[(size_t) i].name);
+            headings[(size_t) i].show (collapsed[(size_t) i]);
+        }
+        resized();
+        if (onHeightChanged)
+            onHeightChanged();
+    }
+
+    std::function<void()> onFoldedChanged;
+
+    // Keeps which sections are folded between runs, under key, in
+    // ~/Library/Application Support/CircleScope Panel.settings: the Viewer's
+    // column and the plugin's rows each have their own.
+    void keepFoldingAs (const juce::String& key)
+    {
+        setFoldedSections (juce::StringArray::fromTokens (settings()->getValue (key), ",", {}));
+        onFoldedChanged = [this, key]
+        {
+            auto file = settings();
+            file->setValue (key, getFoldedSections().joinIntoString (","));
+            file->saveIfNeeded();
+        };
+    }
+
     int getPreferredHeight() const
     {
-        if (column)
-            return const_cast<ControlPanel*> (this)->layOutColumn (false);
-
-        // Slices take the place of the volume's lens, and have a row, or
-        // three and their strip when they are on.
-        const bool space = showsField && ! showsSpectrum;
-        const int fieldRows = ! showsField ? 0 : showsSpectrum ? 1 : showsShells ? 2 : showsByPitch ? 4 : 5;
-        const int sliceRows = ! space ? 0 : showsSlices ? 2 : 1;
-        const int curves = (! showsField ? 0 : (showsSpectrum || showsShells || showsByPitch) ? 1 : showsCurve ? 3 : 2) + (space && showsSlices ? 1 : 0);
-        return 12 + rowHeight * (9 + (showsSwing ? 1 : 0) + fieldRows + sliceRows) + curves * curveHeight;
+        return const_cast<ControlPanel*> (this)->layOut (false);
     }
 
     std::function<void()> onHeightChanged;
@@ -506,236 +631,107 @@ public:
 
     void resized() override
     {
-        if (column)
-        {
-            layOutColumn (true);
-            return;
-        }
-
-        auto controls = getLocalBounds().reduced (10, 6);
-        auto nextRow = [&controls] { return controls.removeFromTop (rowHeight).reduced (0, 3); };
-
-        // Sliders in the thirds of a row, from the left.
-        auto placeRow = [] (juce::Rectangle<int> row, std::initializer_list<LabelledSlider*> items)
-        {
-            const int third = row.getWidth() / 3;
-            for (auto* ls : items)
-            {
-                auto cell = row.removeFromLeft (third);
-                ls->label.setBounds (cell.removeFromLeft (76));
-                ls->slider.setBounds (cell.reduced (4, 0));
-            }
-        };
-        auto thirdOf = [] (juce::Rectangle<int> row, int index)
-        {
-            const int third = row.getWidth() / 3;
-            return row.withX (row.getX() + index * third).withWidth (third);
-        };
-        auto fromSecondThird = [] (juce::Rectangle<int> row) { return row.withTrimmedLeft (row.getWidth() / 3).withWidth (row.getWidth()); };
-
-        // Row 1: what is drawn, and the buttons.
-        auto row1 = nextRow();
-        if (trailingComponent != nullptr)
-        {
-            trailingComponent->setBounds (row1.removeFromRight (124));
-            row1.removeFromRight (8);
-        }
-        testButton.setBounds (row1.removeFromRight (100));
-        guidesButton.setBounds (row1.removeFromRight (80));
-        invertButton.setBounds (row1.removeFromRight (76));
-
-        // The boxes get what is left, so a narrow window does not push them under the buttons.
-        int boxes = 0;
-        for (auto* box : { &modeBox, &colourBox, &layoutBox })
-            boxes += box->isVisible() ? 1 : 0;
-        const int boxWidth = juce::jmin (140, row1.getWidth() / juce::jmax (1, boxes) - 8);
-        for (auto* box : { &modeBox, &colourBox, &layoutBox })
-        {
-            if (! box->isVisible())
-                continue;
-            box->setBounds (row1.removeFromLeft (boxWidth));
-            row1.removeFromLeft (8);
-        }
-
-        // Row 2: the signal. Row 3: the image.
-        if (delay.slider.isVisible())
-        {
-            // Four in this row, so in quarters.
-            auto row = nextRow();
-            const int quarter = row.getWidth() / 4;
-            for (auto* ls : { &window, &delay, &afterglow, &alpha })
-            {
-                auto cell = row.removeFromLeft (quarter);
-                ls->label.setBounds (cell.removeFromLeft (76));
-                ls->slider.setBounds (cell.reduced (4, 0));
-            }
-        }
-        else if (window.slider.isVisible())
-            placeRow (nextRow(), { &window, &afterglow, &alpha });
-        else
-            placeRow (nextRow(), { &afterglow, &alpha });
-        placeRow (nextRow(), { &brightness, &contrast, &blur });
-
-        // Row 4: band limits, then how this instance layers in the third cell.
-        auto row4 = nextRow();
-        placeRow (row4, { &lowCut, &highCut });
-        auto layering = thirdOf (row4, 2);
-        blendLabel.setBounds (layering.removeFromLeft (76));
-        layerBox.setBounds (layering.removeFromRight (64).reduced (4, 0));
-        layerLabel.setBounds (layering.removeFromRight (46));
-        blendBox.setBounds (layering.reduced (4, 0));
-
-        // The axis of the Swing mode.
-        if (showsSwing)
-        {
-            auto row = nextRow();
-            auto motion = thirdOf (row, 0);
-            swingLabel.setBounds (motion.removeFromLeft (76));
-            swingMotionBox.setBounds (motion.reduced (4, 0));
-            placeRow (fromSecondThird (row), { &swingRate });
-            swingSyncButton.setBounds (thirdOf (row, 2).removeFromLeft (150).reduced (4, 0));
-        }
-
-        // This instance's plane in the 3D scene, what is summed with it, and the scene's colours.
-        auto planeRow = nextRow();
-        auto plane = thirdOf (planeRow, 0);
-        planeLabel.setBounds (plane.removeFromLeft (76));
-        planeBox.setBounds (plane.reduced (4, 0));
-        placeRow (fromSecondThird (planeRow), { &planeRotX, &planeRotY });
-
-        auto turnRow = nextRow();
-        placeRow (turnRow, { &planeRotZ });
-        sumButton.setBounds (thirdOf (turnRow, 1).removeFromLeft (150).reduced (4, 0));
-        auto colours = thirdOf (turnRow, 2);
-        coloursLabel.setBounds (colours.removeFromLeft (76));
-        colourScale.setBounds (colours.withTrimmedRight (4));
-
-        // Where the plane's centre is.
-        placeRow (nextRow(), { &posX, &posY, &posZ });
-
-        // The Field mode: its shape first, since the rest goes by it.
-        if (showsField)
-        {
-            auto shapeRow = nextRow();
-            auto shape = thirdOf (shapeRow, 0);
-            fieldShapeBox.setBounds (shape.removeFromLeft (120).reduced (4, 0));
-            fieldVolumeButton.setBounds (shape.removeFromLeft (90).reduced (4, 0));
-            placeRow (fromSecondThird (shapeRow), { showsSpectrum ? &fieldSpan : &fieldDensity });
-        }
-
-        const bool showsWaves = showsField && ! showsSpectrum && ! showsShells;
-        if (showsWaves)
-        {
-            // For Pitch dots the fade is their size, and has no curve.
-            auto fadeRow = nextRow();
-            placeRow (fadeRow, { &fieldFade, &fieldSpeed });
-            fieldLockButton.setBounds (thirdOf (fadeRow, 2).removeFromLeft (150).reduced (4, 0));
-            if (! showsByPitch)
-                fadeCurve.setBounds (controls.removeFromTop (curveHeight).reduced (4, 3));
-        }
-
-        if (showsField)
-            showCurve.setBounds (controls.removeFromTop (curveHeight).reduced (4, 3));
-
-        if (showsField && ! showsSpectrum)
-        {
-            // The slices, then their settings and strip when they are on,
-            // in place of the volume's lens, which they have no use for.
-            auto sliceRow = nextRow();
-            placeRow (sliceRow, { &slices });
-            auto how = thirdOf (sliceRow, 1);
-            sliceAxisBox.setBounds (how.removeFromLeft (100).reduced (4, 0));
-            sliceEvenButton.setBounds (how.reduced (4, 0));
-            saveSlicesButton.setBounds (thirdOf (sliceRow, 2).removeFromLeft (120).reduced (4, 0));
-
-            if (showsSlices)
-            {
-                placeRow (nextRow(), { &sliceCentre, &sliceRange, &sliceGap });
-                placeRow (nextRow(), { &sliceThickness, &sliceOpacity });
-                sliceEditor.setBounds (controls.removeFromTop (curveHeight).reduced (4, 3));
-            }
-            else
-            {
-                placeRow (nextRow(), { &fieldFocus, &fieldAperture });
-            }
-        }
-
-        if (showsWaves)
-        {
-            // How the instance's wave goes in, and how the instances' meet.
-            auto meetRow = nextRow();
-            placeRow (meetRow, { &fieldPolarity, &fieldSaturation });
-            fieldInterfereButton.setBounds (thirdOf (meetRow, 2).removeFromLeft (150).reduced (4, 0));
-
-            // Then the Field EQ, and its curve. Pitch dots have their own.
-            if (! showsByPitch)
-            {
-                auto eqRow = nextRow();
-                fieldEqButton.setBounds (thirdOf (eqRow, 0).reduced (4, 0));
-                placeRow (fromSecondThird (eqRow), { &fieldEqWidth });
-                if (showsCurve)
-                    fieldCurve.setBounds (controls.removeFromTop (curveHeight).reduced (4, 3));
-            }
-        }
-
-        // The camera, which turns the whole drawing.
-        placeRow (nextRow(), { &viewYaw, &viewPitch, &viewRoll });
-
-        // The streams this instance is sent to.
-        auto streams = nextRow();
-        streamLabel.setBounds (streams.removeFromLeft (76));
-        streams.removeFromLeft (4);
-        for (auto& button : streamButtons)
-            button.setBounds (streams.removeFromLeft (30));
-        streams.removeFromLeft (12);
-        divideButton.setBounds (streams.removeFromLeft (80));
-        streamStatus.setBounds (streams.reduced (4, 0));
+        layOut (true);
     }
 
 private:
-    // The column: every control shown in a row of its own, a label to its
-    // left, or a few side by side, in sections. Gives the height it takes;
-    // with apply, puts the controls there too.
-    int layOutColumn (bool apply)
+    static std::unique_ptr<juce::PropertiesFile> settings()
     {
-        constexpr int labelWidth = 84, gap = 6;
-        const int left = 12, width = juce::jmax (120, getWidth() - 2 * left);
-        int y = 4;
+        juce::PropertiesFile::Options options;
+        options.applicationName = "CircleScope Panel";
+        options.filenameSuffix = ".settings";
+        options.osxLibrarySubFolder = "Application Support";
+        return std::make_unique<juce::PropertiesFile> (options);
+    }
 
-        auto place = [apply] (juce::Component& c, juce::Rectangle<int> r) { if (apply) c.setBounds (r); };
-        auto row = [&] (int h) { const juce::Rectangle<int> r (left, y, width, h); y += h; return r.reduced (0, 3); };
-        auto heading = [&] (Section section, bool shown)
+    // The controls in sections, each under a heading that folds it away.
+    // In the column every control has a row of its own, a label to its
+    // left; across, as in the plugin, they go three to a row, or four in
+    // a wide window. Gives the height it takes; with apply, puts the
+    // controls there too.
+    int layOut (bool apply)
+    {
+        const int gap = 6;
+        const int left = column ? 12 : 10, width = juce::jmax (120, getWidth() - 2 * left);
+        const int perRow = column ? 1 : (width >= 1300 ? 4 : 3);
+        const int labelWidth = column ? 84 : 76;
+        int y = column ? 4 : 2;
+        int cellsUsed = 0;     // of the row being filled
+        bool folded = false;   // the section being laid out is collapsed: its controls take no room
+
+        auto place = [apply, &folded] (juce::Component& c, juce::Rectangle<int> r) { if (apply) c.setBounds (folded ? juce::Rectangle<int>() : r); };
+        auto endRow = [&]
+        {
+            if (cellsUsed > 0)
+                y += rowHeight;
+            cellsUsed = 0;
+        };
+        // A row across the whole width, after the one being filled.
+        auto row = [&] (int h)
+        {
+            endRow();
+            if (folded)
+                return juce::Rectangle<int>();
+            const juce::Rectangle<int> r (left, y, width, h);
+            y += h;
+            return r.reduced (0, 3);
+        };
+        // The next cell of the row being filled.
+        auto cell = [&]
+        {
+            if (folded)
+                return juce::Rectangle<int>();
+            if (cellsUsed == perRow)
+                endRow();
+            const int each = (width - (perRow - 1) * gap) / perRow;
+            const juce::Rectangle<int> r (left + cellsUsed * (each + gap), y, each, rowHeight);
+            ++cellsUsed;
+            return r.reduced (0, 3);
+        };
+        auto heading = [&] (Section section, bool shown, juce::Component* atRight = nullptr)
         {
             auto& label = headings[(size_t) section];
+            endRow();
+            folded = false;
             if (apply)
                 label.setVisible (shown);
             if (! shown)
                 return;
-            y += 10;
-            place (label, { left, y, width, 18 });
-            y += 22;
+            y += column ? 10 : 2;
+            juce::Rectangle<int> r (left, y, width, column ? 18 : 14);
+            if (atRight != nullptr)
+                place (*atRight, r.removeFromRight (124).withSizeKeepingCentre (124, 20));
+            place (label, r);
+            y += column ? 22 : 14;
+            folded = collapsed[(size_t) section];
         };
         auto slider = [&] (LabelledSlider& ls)
         {
             if (! ls.slider.isVisible())
                 return;
-            auto r = row (rowHeight);
+            auto r = cell();
             place (ls.label, r.removeFromLeft (labelWidth));
             place (ls.slider, r);
         };
-        auto whole = [&] (juce::Component& c, int h)
+        auto whole = [&] (juce::Component& c)
         {
             if (c.isVisible())
-                place (c, row (h));
+                place (c, cell());
+        };
+        auto curve = [&] (juce::Component& c)
+        {
+            if (c.isVisible())
+                place (c, row (curveHeight).reduced (column ? 0 : 4, 0));
         };
         auto labelled = [&] (juce::Label& label, juce::Component& c)
         {
             if (! c.isVisible())
                 return;
-            auto r = row (rowHeight);
+            auto r = cell();
             place (label, r.removeFromLeft (labelWidth));
             place (c, r);
         };
+        // A few side by side in one cell.
         auto across = [&] (std::initializer_list<juce::Component*> items)
         {
             int shown = 0;
@@ -743,8 +739,8 @@ private:
                 shown += c->isVisible() ? 1 : 0;
             if (shown == 0)
                 return;
-            auto r = row (rowHeight);
-            const int each = (r.getWidth() + gap) / shown - gap;
+            auto r = cell();
+            const int each = juce::jmax (0, (r.getWidth() + gap) / shown - gap);
             for (auto* c : items)
                 if (c->isVisible())
                 {
@@ -753,13 +749,15 @@ private:
                 }
         };
 
-        if (trailingComponent != nullptr)
-            whole (*trailingComponent, rowHeight);
+        // In the column the trailing component has a row at the top; across,
+        // it sits at the right end of the first heading.
+        if (column && trailingComponent != nullptr)
+            place (*trailingComponent, row (rowHeight));
 
-        heading (drawingSection, true);
-        whole (modeBox, rowHeight);
-        whole (colourBox, rowHeight);
-        whole (layoutBox, rowHeight);
+        heading (drawingSection, true, column ? nullptr : trailingComponent);
+        whole (modeBox);
+        whole (colourBox);
+        whole (layoutBox);
         across ({ &invertButton, &guidesButton, &testButton });
 
         heading (pictureSection, true);
@@ -773,13 +771,13 @@ private:
             slider (*ls);
         labelled (swingLabel, swingMotionBox);
         slider (swingRate);
-        whole (swingSyncButton, rowHeight);
+        whole (swingSyncButton);
 
         heading (planeSection, true);
         labelled (planeLabel, planeBox);
         for (auto* ls : { &planeRotX, &planeRotY, &planeRotZ, &posX, &posY, &posZ })
             slider (*ls);
-        whole (sumButton, rowHeight);
+        whole (sumButton);
         labelled (coloursLabel, colourScale);
 
         heading (fieldSection, showsField);
@@ -788,15 +786,15 @@ private:
             across ({ &fieldShapeBox, &fieldVolumeButton });
             for (auto* ls : { &fieldSpan, &fieldDensity, &fieldFade, &fieldSpeed })
                 slider (*ls);
-            whole (fieldLockButton, rowHeight);
-            whole (fadeCurve, curveHeight);
-            whole (showCurve, curveHeight);
+            whole (fieldLockButton);
+            curve (fadeCurve);
+            curve (showCurve);
             for (auto* ls : { &fieldFocus, &fieldAperture, &fieldPolarity, &fieldSaturation })
                 slider (*ls);
-            whole (fieldInterfereButton, rowHeight);
-            whole (fieldEqButton, rowHeight);
+            whole (fieldInterfereButton);
+            whole (fieldEqButton);
             slider (fieldEqWidth);
-            whole (fieldCurve, curveHeight);
+            curve (fieldCurve);
         }
 
         heading (slicesSection, slices.slider.isVisible());
@@ -804,31 +802,43 @@ private:
         across ({ &sliceAxisBox, &sliceEvenButton });
         for (auto* ls : { &sliceCentre, &sliceRange, &sliceGap, &sliceThickness, &sliceOpacity })
             slider (*ls);
-        whole (sliceEditor, curveHeight);
-        whole (saveSlicesButton, rowHeight);
+        whole (saveSlicesButton);
+        curve (sliceEditor);
 
         heading (cameraSection, true);
         for (auto* ls : { &viewYaw, &viewPitch, &viewRoll })
             slider (*ls);
 
-        // Two rows of eight streams, then Divide and how many are listening.
+        // The streams: in the column two rows of eight, then Divide and how
+        // many are listening; across, all in one row.
         heading (streamsSection, true);
-        for (int half = 0; half < 2; ++half)
+        if (column)
         {
-            auto r = row (rowHeight);
-            const int each = r.getWidth() / (net::maxStreams / 2);
-            for (int i = 0; i < net::maxStreams / 2; ++i)
-                place (streamButtons[(size_t) (half * net::maxStreams / 2 + i)], r.removeFromLeft (each));
-        }
-        {
+            for (int half = 0; half < 2; ++half)
+            {
+                auto r = row (rowHeight);
+                const int each = r.getWidth() / (net::maxStreams / 2);
+                for (int i = 0; i < net::maxStreams / 2; ++i)
+                    place (streamButtons[(size_t) (half * net::maxStreams / 2 + i)], r.removeFromLeft (each));
+            }
             auto r = row (rowHeight);
             place (divideButton, r.removeFromLeft (90));
             place (streamStatus, r);
         }
+        else
+        {
+            auto r = row (rowHeight);
+            for (auto& button : streamButtons)
+                place (button, r.removeFromLeft (30));
+            r.removeFromLeft (12);
+            place (divideButton, r.removeFromLeft (80));
+            place (streamStatus, r.reduced (4, 0));
+        }
+        endRow();
         if (apply)
             streamLabel.setVisible (false);   // the heading says it
 
-        return y + 12;
+        return y + (column ? 12 : 6);
     }
 
     enum Section { drawingSection = 0, pictureSection, signalSection, planeSection, fieldSection, slicesSection, cameraSection, streamsSection, numSections };
@@ -977,7 +987,25 @@ private:
     int shownState = -1;                             // the mode, the field's shape, and whether the EQ's curve shows
     bool showsSwing = false, showsField = false, showsCurve = false, showsSpectrum = false, showsShells = false, showsByPitch = false, showsSlices = false;
     bool column = false;                             // laid out in one column (setColumnLayout)
-    std::array<juce::Label, numSections> headings;   // of the column's sections
+    // A section's heading: click it to fold the section away.
+    struct SectionHeading : public juce::Label
+    {
+        juce::String name;
+        std::function<void()> onClick;
+
+        void show (bool isCollapsed)
+        {
+            setText ((isCollapsed ? juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xb8  ")) : juce::String (juce::CharPointer_UTF8 ("\xe2\x96\xbe  "))) + name,
+                     juce::dontSendNotification);
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (onClick && e.mouseWasClicked() && getLocalBounds().contains (e.getPosition()))
+                onClick();
+        }
+    };
+    std::array<SectionHeading, numSections> headings;   // of the sections
+    std::array<bool, numSections> collapsed {};         // which of them are folded away
 
     juce::ComboBox modeBox, colourBox, layoutBox, blendBox, layerBox, swingMotionBox, planeBox, fieldShapeBox, sliceAxisBox;
     juce::ToggleButton guidesButton { "Guides" }, testButton { "Test tone" }, invertButton { "Invert" }, divideButton { "Divide" },

@@ -3,6 +3,7 @@
 #include "../PluginProcessor.h"
 #include "../PluginEditor.h"
 #include "../Recipe.h"
+#include "../SliceLayers.h"
 
 // The viewer's editor, laid out like an image editor: the picture takes up
 // most of the window, the controls are a column in a panel on the right
@@ -13,7 +14,8 @@
 //               or the recipe; the panel and full screen
 //   viewport    the scope, its camera sticks in the lower left corner.
 //               Double-click it for full screen
-//   panel       every control of the instance, in sections (Tab hides it)
+//   panel       every control of the instance, in sections (Tab hides it),
+//               and under them the slices as layers (SliceLayers.h)
 //   status bar  what was just saved, or the scrubbing; and the instances,
 //               sample rate, frame rate and graphics card
 //
@@ -30,7 +32,8 @@ public:
           instances (instancesInRecipe),
           scope (p.feed, true),
           cameraPad (p.apvts),
-          controls (p, nullptr, false)
+          controls (p, nullptr, false),
+          layers (p)
     {
         setOpaque (true);
 
@@ -47,10 +50,13 @@ public:
         controls.setColumnLayout (true);
         controls.onHeightChanged = [this] { layOutPanel(); };
         controls.onSaveSlices = [this] { saveSlices(); };
+        controls.keepFoldingAs ("viewerFolded");
         panel.setViewedComponent (&controls, false);
         panel.setScrollBarsShown (true, false);
         panel.setScrollBarThickness (10);
         addAndMakeVisible (panel);
+        layers.onHeightChanged = [this] { resized(); };
+        addAndMakeVisible (layers);
 
         titleLabel.setFont (juce::FontOptions (14.0f, juce::Font::bold));
         titleLabel.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.85f));
@@ -154,7 +160,7 @@ public:
         g.fillRect (getLocalBounds().removeFromTop (toolbarHeight));
         g.fillRect (getLocalBounds().removeFromBottom (statusHeight));
         if (panelShown)
-            g.fillRect (panel.getBounds());
+            g.fillRect (panel.getBounds().getUnion (layers.getBounds()));
 
         // Hairlines between the parts.
         g.setColour (juce::Colours::white.withAlpha (0.08f));
@@ -187,10 +193,13 @@ public:
         messageLabel.setBounds (status);
 
         panel.setVisible (panelShown);
+        layers.setVisible (panelShown);
         if (panelShown)
         {
-            panel.setBounds (area.removeFromRight (panelWidth));
+            auto column = area.removeFromRight (panelWidth);
             area.removeFromRight (1);
+            layers.setBounds (column.removeFromBottom (juce::jmin (layers.getPreferredHeight(), column.getHeight() / 2)));
+            panel.setBounds (column);
             layOutPanel();
         }
 
@@ -274,6 +283,7 @@ private:
     CameraPad cameraPad;
     ControlPanel controls;
     juce::Viewport panel;
+    SliceLayersPanel layers;
     bool panelShown = true;
 
     juce::Label titleLabel, messageLabel, statusLabel;

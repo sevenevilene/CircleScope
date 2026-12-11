@@ -31,6 +31,8 @@ namespace
         state.setProperty ("fadeCurve", list (source.fadeCurve, scope::fieldCurvePoints), nullptr);
         state.setProperty ("showCurve", list (source.showCurve, scope::fieldCurvePoints), nullptr);
         state.setProperty ("sliceNudge", list (source.sliceNudge, ScopeSource::maxSliceNudges), nullptr);
+        state.setProperty ("sliceThickness", list (source.sliceThickness, ScopeSource::maxSliceNudges), nullptr);
+        state.setProperty ("sliceLayers", CircleScopeProcessor::sliceLayersToText (source), nullptr);
         return state;
     }
 

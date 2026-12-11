@@ -36,6 +36,12 @@ public:
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
+
+    // Each slice as a layer (ScopeSource::sliceBlend and the rest) as text
+    // to save, and back: "mode/opacity/hidden/locked" per slice, joined by
+    // commas. Text that is missing leaves a slice as it starts.
+    static juce::String sliceLayersToText (const ScopeSource&);
+    static void sliceLayersFromText (ScopeSource&, const juce::String&);
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
