@@ -12,7 +12,7 @@
 // that round, laid out as frames of a sixtieth of a second, and it is the
 // clock the analyser goes by (ScopeSource::fieldTimeAt):
 //
-//   Play, Stop     run the picture, or stop it where it is
+//   Play, Pause    run the picture, or stop it where it is
 //   |< < > >|      the first frame, one back, one on, the last
 //   the track      click or drag in it to go to a frame
 //   markers        a slice frozen in the Layers panel stands at a frame
@@ -37,20 +37,23 @@ public:
     Timeline (ScopeSource& sourceToClock, const scope::CurveFeed& feedToRead)
         : source (sourceToClock), feed (feedToRead)
     {
-        auto button = [this] (juce::TextButton& b, const juce::String& tip, std::function<void()> action)
+        auto button = [this] (juce::DrawableButton& b, const char* svgPath, const juce::String& tip, std::function<void()> action)
         {
+            b.setImages (icon (svgPath, juce::Colours::white.withAlpha (0.75f)).get(),
+                         icon (svgPath, juce::Colours::white).get());
+            b.setEdgeIndent (4);
             b.setTooltip (tip);
             b.onClick = std::move (action);
             b.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c1c22));
             b.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff7f77dd));
             addAndMakeVisible (b);
         };
-        button (playButton, "Play (Space)", [this] { play(); });
-        button (stopButton, "Stop where it is (Space)", [this] { stop(); });
-        button (firstButton, "The first frame (Home)", [this] { goTo (0.0); });
-        button (backButton, "One frame back (Left; ten with Shift)", [this] { step (-1); });
-        button (onButton, "One frame on (Right; ten with Shift)", [this] { step (1); });
-        button (lastButton, "The last frame", [this] { goTo ((double) (frameCount() - 1) / framesPerSecond); });
+        button (playButton, iconPlay, "Play (Space)", [this] { play(); });
+        button (stopButton, iconStop, "Stop where it is (Space)", [this] { stop(); });
+        button (firstButton, iconFirst, "The first frame (Home)", [this] { goTo (0.0); });
+        button (backButton, iconBack, "One frame back (Left; ten with Shift)", [this] { step (-1); });
+        button (onButton, iconOn, "One frame on (Right; ten with Shift)", [this] { step (1); });
+        button (lastButton, iconLast, "The last frame", [this] { goTo ((double) (frameCount() - 1) / framesPerSecond); });
 
         readout.setFont (juce::FontOptions (12.0f));
         readout.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.6f));
@@ -168,7 +171,7 @@ public:
         area.removeFromTop (1);
         for (auto* b : { &playButton, &stopButton })
         {
-            b->setBounds (area.removeFromLeft (52));
+            b->setBounds (area.removeFromLeft (34));
             area.removeFromLeft (4);
         }
         area.removeFromLeft (8);
@@ -210,6 +213,25 @@ public:
     }
 
 private:
+    // The buttons' icons: SVG paths on a 24 by 24 grid.
+    static constexpr const char* iconPlay  = "M8 5.5v13a.8.8 0 0 0 1.2.7l10.2-6.5a.8.8 0 0 0 0-1.4L9.2 4.8A.8.8 0 0 0 8 5.5z";
+    static constexpr const char* iconStop  = "M7 5h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm7 0h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z";
+    static constexpr const char* iconFirst = "M6 5h2v14H6zM18.5 6.2v11.6a.7.7 0 0 1-1.1.6L9.6 12.6a.7.7 0 0 1 0-1.2l7.8-5.8a.7.7 0 0 1 1.1.6z";
+    static constexpr const char* iconBack  = "M15.4 6.4L14 5l-7 7 7 7 1.4-1.4L9.8 12z";
+    static constexpr const char* iconOn    = "M8.6 6.4L10 5l7 7-7 7-1.4-1.4 5.6-5.6z";
+    static constexpr const char* iconLast  = "M16 5h2v14h-2zM5.5 6.2v11.6a.7.7 0 0 0 1.1.6l7.8-5.8a.7.7 0 0 0 0-1.2L6.6 5.6a.7.7 0 0 0-1.1.6z";
+
+    static std::unique_ptr<juce::Drawable> icon (const char* path, juce::Colour colour)
+    {
+        const juce::String svg = juce::String ("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">"
+                                               "<path fill=\"#") + colour.toDisplayString (false)
+                               + "\" fill-opacity=\"" + juce::String (colour.getFloatAlpha(), 3)
+                               + "\" d=\"" + path + "\"/></svg>";
+        if (auto xml = juce::parseXML (svg))
+            return juce::Drawable::createFromSVG (*xml);
+        return {};
+    }
+
     // The clock, in seconds.
     double elapsed() const
     {
@@ -336,8 +358,12 @@ private:
     int dragged = -1;           // the slice whose marker is being dragged
     juce::Rectangle<int> track;
 
-    juce::TextButton playButton { "Play" }, stopButton { "Stop" },
-                     firstButton { "|<" }, backButton { "<" }, onButton { ">" }, lastButton { ">|" };
+    juce::DrawableButton playButton { "Play", juce::DrawableButton::ImageOnButtonBackground },
+                         stopButton { "Stop", juce::DrawableButton::ImageOnButtonBackground },
+                         firstButton { "First", juce::DrawableButton::ImageOnButtonBackground },
+                         backButton { "Back", juce::DrawableButton::ImageOnButtonBackground },
+                         onButton { "On", juce::DrawableButton::ImageOnButtonBackground },
+                         lastButton { "Last", juce::DrawableButton::ImageOnButtonBackground };
     juce::Label readout;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Timeline)
