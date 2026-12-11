@@ -9,6 +9,8 @@
 //   Mode, Opacity   how the selected slice is laid over those behind it
 //                   (scope::SliceBlend), and how much of it there is;
 //                   in Dissolve, less of it is fewer of its pixels
+//   Moment          frozen, the frame of the Field lock's loop it stands
+//                   at (as its marker on the Viewer's timeline does)
 //   the list        a row per slice: its eye shows or hides it, its lock
 //                   keeps it from being moved (in the Slices strip) or
 //                   changed, and its snowflake freezes its field where it
@@ -26,7 +28,7 @@ class SliceLayersPanel : public juce::Component,
 {
 public:
     explicit SliceLayersPanel (CircleScopeProcessor& p)
-        : source (p.source)
+        : source (p.source), feed (p.feed)
     {
         title.setText ("Layers", juce::dontSendNotification);
         title.setFont (juce::FontOptions (12.0f, juce::Font::bold));
@@ -62,7 +64,28 @@ public:
         };
         addAndMakeVisible (opacity);
 
-        for (auto* label : { &modeLabel, &opacityLabel })
+        moment.setSliderStyle (juce::Slider::LinearBar);
+        moment.setRange (0.0, 1.0, 1.0);
+        moment.setTooltip ("Frozen: the frame the selected slice stands at, in the Field lock's loop. Freeze it with its snowflake first");
+        moment.setColour (juce::Slider::trackColourId, juce::Colour (0xff8fd3ff).withAlpha (0.45f));
+        moment.textFromValueFunction = [this] (double v)
+        {
+            if (! moment.isEnabled())
+            {
+                const bool frozen = selected >= 0 && selected < count && source.sliceFrozen[selected].load();
+                return juce::String (loop <= 0.0 ? "Nothing moves" : frozen ? "Locked" : "Not frozen");
+            }
+            return "frame " + juce::String ((int) v + 1) + "   " + juce::String (v / framesPerSecond, 2) + " s";
+        };
+        moment.onValueChange = [this]
+        {
+            if (editable() && source.sliceFrozen[selected].load())
+                source.sliceFrozenAt[selected].store (moment.getValue() / framesPerSecond);
+            repaint();
+        };
+        addAndMakeVisible (moment);
+
+        for (auto* label : { &modeLabel, &opacityLabel, &momentLabel })
         {
             label->setFont (juce::FontOptions (12.0f));
             label->setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.55f));
@@ -218,6 +241,10 @@ public:
         line = area.removeFromTop (22);
         opacityLabel.setBounds (line.removeFromLeft (56));
         opacity.setBounds (line);
+        area.removeFromTop (4);
+        line = area.removeFromTop (22);
+        momentLabel.setBounds (line.removeFromLeft (56));
+        moment.setBounds (line);
         area.removeFromTop (6);   // topHeight, all told
 
         if (count > 0)
@@ -323,7 +350,8 @@ public:
     }
 
 private:
-    static constexpr int topHeight = 84, headerHeight = 24, rowHeight = 28, bottomHeight = 32;
+    static constexpr double framesPerSecond = 60.0;   // as the timeline's (Timeline.h)
+    static constexpr int topHeight = 110, headerHeight = 24, rowHeight = 28, bottomHeight = 32;
     static constexpr float cellWidth = 30.0f, textLeft = 3.0f * cellWidth;
 
     scope::SliceStack current() const { return scope::sliceStackOf ([this] (int index) { return source.get (index); }); }
@@ -375,6 +403,16 @@ private:
         opacity.setValue (there ? source.sliceAlpha[selected].load() * 100.0 : 100.0, juce::dontSendNotification);
         for (juce::Component* c : { (juce::Component*) &mode, (juce::Component*) &opacity, (juce::Component*) &modeLabel, (juce::Component*) &opacityLabel })
             c->setEnabled (there && ! locked);
+
+        // The moment: frames of the loop, the frozen slice's place in it.
+        const int frames = loop > 0.0 ? juce::jmax (1, (int) std::ceil (loop * framesPerSecond - 1.0e-6)) : 0;
+        const double at = there ? source.sliceFrozenAt[selected].load() : -1.0;
+        const bool canMove = there && ! locked && frames > 0 && source.sliceFrozen[selected].load() && at >= 0.0;
+        moment.setRange (0.0, (double) juce::jmax (1, frames - 1), 1.0);
+        moment.setValue (canMove ? std::floor (std::fmod (at, loop) * framesPerSecond + 1.0e-6) : 0.0, juce::dontSendNotification);
+        moment.setEnabled (canMove);
+        momentLabel.setEnabled (canMove);
+        moment.updateText();
         mode.setTextWhenNothingSelected (there ? "" : count == 0 ? "No slices" : "Select a slice");
         resetButton.setEnabled (there);
         repaint();
@@ -382,6 +420,13 @@ private:
 
     void timerCallback() override
     {
+        // The loop's length as the analyser last found it, taken only when it really changes.
+        double found = 0.0;
+        if (const auto frame = feed.getLatest())
+            found = frame->loopSeconds;
+        if (found <= 0.0 ? loop > 0.0 : std::abs (found - loop) > 0.01 * loop)
+            loop = found;
+
         const int now = current().count;
         if (now != count)
         {
@@ -457,9 +502,12 @@ private:
     }
 
     ScopeSource& source;
-    juce::Label title, modeLabel { {}, "Mode" }, opacityLabel { {}, "Opacity" };
+    const scope::CurveFeed& feed;
+    double loop = 0.0;          // seconds the Field lock's picture takes to come round
+    juce::Label title, modeLabel { {}, "Mode" }, opacityLabel { {}, "Opacity" }, momentLabel { {}, "Moment" };
     juce::ComboBox mode;
     juce::Slider opacity { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
+    juce::Slider moment { juce::Slider::LinearBar, juce::Slider::TextBoxLeft };
     juce::TextButton showAllButton { "Show all" }, resetButton { "Reset" }, resetAllButton { "Reset all" };
 
     juce::Rectangle<float> list;

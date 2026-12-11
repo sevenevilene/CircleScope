@@ -15,6 +15,11 @@
 //   Play, Stop     run the picture, or stop it where it is
 //   |< < > >|      the first frame, one back, one on, the last
 //   the track      click or drag in it to go to a frame
+//   markers        a slice frozen in the Layers panel stands at a frame
+//                  of its own, shown by a numbered marker in the top half
+//                  of the track: drag it to move the slice's moment
+//                  (ScopeSource::sliceFrozenAt). A locked slice's
+//                  marker stays put, dimmed.
 //
 // Keys, in the viewport (ViewerEditor): Space or F plays and stops, Left
 // and Right step a frame (ten with Shift), Home goes to the first.
@@ -22,6 +27,7 @@
 // With Field lock off, outside the Field mode, at a Field speed of 0 or
 // with no tone to lock to, nothing moves, and the timeline says so.
 class Timeline : public juce::Component,
+                 public juce::SettableTooltipClient,
                  private juce::Timer
 {
 public:
@@ -136,6 +142,24 @@ public:
         g.fillRect (cell);
         g.setColour (juce::Colours::white.withAlpha (0.12f));
         g.drawRoundedRectangle (t, 3.0f, 1.0f);
+
+        // The frozen slices, each where it stands.
+        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        for (int i = 0; i < slicesShown(); ++i)
+        {
+            const int at = markerFrame (i);
+            if (at < 0)
+                continue;
+            const float x = t.getX() + perFrame * ((float) at + 0.5f);
+            const bool locked = source.sliceLocked[i].load();
+            const auto colour = juce::Colour (0xff8fd3ff).withAlpha (locked ? 0.45f : 1.0f);
+            g.setColour (colour);
+            g.fillRect (x - 0.5f, t.getY(), 1.0f, t.getHeight());
+            const auto tag = markerTag (i, x);
+            g.fillRoundedRectangle (tag, 2.0f);
+            g.setColour (juce::Colour (0xff0d0d10));
+            g.drawText (juce::String (i + 1), tag, juce::Justification::centred, false);
+        }
     }
 
     void resized() override
@@ -159,8 +183,31 @@ public:
         track = area;
     }
 
-    void mouseDown (const juce::MouseEvent& e) override { scrubAt (e.position.x); }
-    void mouseDrag (const juce::MouseEvent& e) override { scrubAt (e.position.x); }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        dragged = markerAt (e.position);
+        if (dragged >= 0)
+            moveMarker (dragged, e.position.x);
+        else
+            scrubAt (e.position.x);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (dragged >= 0)
+            moveMarker (dragged, e.position.x);
+        else
+            scrubAt (e.position.x);
+    }
+
+    void mouseUp (const juce::MouseEvent&) override { dragged = -1; }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const int i = markerAt (e.position);
+        setMouseCursor (i >= 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        setTooltip (i >= 0 ? "Slice " + juce::String (i + 1) + ", frozen: drag to move its moment" : juce::String());
+    }
 
 private:
     // The clock, in seconds.
@@ -201,6 +248,53 @@ private:
         goTo ((double) frame / framesPerSecond);
     }
 
+    int slicesShown() const { return juce::jlimit (0, ScopeSource::maxSliceNudges, (int) std::lround (source.get (scope::pSlices))); }
+
+    // The frame slice i stands at, or -1 if it is not frozen at a moment.
+    int markerFrame (int i) const
+    {
+        const int count = frameCount();
+        const double at = source.sliceFrozenAt[i].load();
+        if (count <= 0 || ! source.sliceFrozen[i].load() || at < 0.0)
+            return -1;
+        return juce::jlimit (0, count - 1, (int) std::floor (std::fmod (at, loop) * framesPerSecond + 1.0e-6));
+    }
+
+    // Its numbered tag, in the top half of the track.
+    juce::Rectangle<float> markerTag (int i, float x) const
+    {
+        const float w = i >= 9 ? 15.0f : 11.0f;
+        return { x - w * 0.5f, (float) track.getY() + 1.0f, w, juce::jmin (12.0f, (float) track.getHeight() * 0.55f) };
+    }
+
+    // The slice whose marker is under p (the front one first), or -1.
+    int markerAt (juce::Point<float> p) const
+    {
+        const int count = frameCount();
+        if (count <= 0)
+            return -1;
+        const float perFrame = (float) track.getWidth() / (float) count;
+        for (int i = slicesShown() - 1; i >= 0; --i)
+            if (const int frame = markerFrame (i); frame >= 0 && ! source.sliceLocked[i].load())
+            {
+                const float x = (float) track.getX() + perFrame * ((float) frame + 0.5f);
+                if (markerTag (i, x).expanded (3.0f, 2.0f).contains (p))
+                    return i;
+            }
+        return -1;
+    }
+
+    void moveMarker (int i, float x)
+    {
+        const int count = frameCount();
+        if (count <= 0 || track.getWidth() <= 0)
+            return;
+        const float along = (x - (float) track.getX()) / (float) track.getWidth();
+        const int frame = juce::jlimit (0, count - 1, (int) std::floor (along * (float) count));
+        source.sliceFrozenAt[i].store ((double) frame / framesPerSecond);
+        repaint();
+    }
+
     void updateButtons()
     {
         playButton.setToggleState (playing, juce::dontSendNotification);
@@ -239,6 +333,7 @@ private:
     const scope::CurveFeed& feed;
     double loop = 0.0;          // seconds the picture takes to come round
     bool playing = false;
+    int dragged = -1;           // the slice whose marker is being dragged
     juce::Rectangle<int> track;
 
     juce::TextButton playButton { "Play" }, stopButton { "Stop" },
