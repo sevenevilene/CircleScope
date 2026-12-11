@@ -1,3 +1,5 @@
 build/
 external/
 .DS_Store
+__pycache__/
+*.blend1
