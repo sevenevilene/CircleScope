@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <optional>
 #include "ScopeSource.h"
 #include "ScopeCurve.h"
 #include "CurveAnalyser.h"
@@ -11,7 +12,10 @@ class CircleScopeProcessor : public juce::AudioProcessor,
                              private juce::Timer
 {
 public:
-    CircleScopeProcessor();
+    // sendsToNetwork: false for an instance that is only drawn where it is
+    // made (a recipe in a wall's cell), which must not send its drawing to
+    // walls and nodes, the one it is in among them.
+    explicit CircleScopeProcessor (bool sendsToNetwork = true);
     ~CircleScopeProcessor() override;
 
     void prepareToPlay (double sampleRate, int maximumBlockSize) override;
@@ -59,7 +63,7 @@ public:
     void cycleParameter (int paramIndex);
 
     // Nodes and walls on the network currently receiving this instance.
-    int getNumNetworkTargets() const { return sender.getNumTargets(); }
+    int getNumNetworkTargets() const { return sender ? sender->getNumTargets() : 0; }
 
     // The other instances in this host whose audio is added to this one's
     // drawing (see CurveAnalyser), by their ids. The choice is saved with
@@ -100,7 +104,7 @@ private:
     std::atomic<int> pendingCc[scope::numParams];
 
     CurveAnalyser analyser { source, feed, [this] { return getPartners(); } };
-    NetSender sender;   // declared last: its thread reads the feed
+    std::optional<NetSender> sender;   // declared last: its thread reads the feed
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CircleScopeProcessor)
 };

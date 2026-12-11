@@ -51,23 +51,29 @@ endif()
 
 #===============================================================================
 # Wall: one window divided into a grid of scopes, for working on one computer
-# without a cluster. Fed over the network like a node.
+# without a cluster. Fed over the network like a node, and by recipes.
 juce_add_gui_app(CircleScopeWall
     PRODUCT_NAME "CircleScope Wall"
     COMPANY_NAME "CircleScope"
     BUNDLE_ID "com.circlescope.wall"
     PLIST_TO_MERGE "${CIRCLESCOPE_PLIST}")
 
+# Recipes loaded into its cells are drawn by the plugin's own engine.
 target_sources(CircleScopeWall PRIVATE
     Source/Wall/WallMain.cpp
+    Source/Recipe.cpp
+    Source/PluginProcessor.cpp
+    Source/PluginEditor.cpp
     Source/ScopeComponent.cpp
     Source/CurveAnalyser.cpp)
 
-target_compile_definitions(CircleScopeWall PRIVATE ${CIRCLESCOPE_DEFINITIONS})
+target_compile_definitions(CircleScopeWall PRIVATE
+    ${CIRCLESCOPE_DEFINITIONS}
+    JucePlugin_Name="CircleScope")
 
 target_link_libraries(CircleScopeWall
     PRIVATE
-        juce::juce_gui_basics
+        juce::juce_audio_utils
         juce::juce_dsp
         juce::juce_opengl
     PUBLIC

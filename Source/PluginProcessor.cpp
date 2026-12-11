@@ -7,15 +7,16 @@ namespace
     juce::String streamParamId (int stream) { return "netstream" + juce::String (stream); }
 }
 
-CircleScopeProcessor::CircleScopeProcessor()
+CircleScopeProcessor::CircleScopeProcessor (bool sendsToNetwork)
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "STATE", createLayout()),
-      sourceBound (bindSourceToParameters()),
-      sender (feed, streamSwitches())
+      sourceBound (bindSourceToParameters())
 {
     juce::ignoreUnused (sourceBound);
+    if (sendsToNetwork)
+        sender.emplace (feed, streamSwitches());
     InstanceRegistry::get().add (instanceId, sourceHolder);
     startTimerHz (60);
 }

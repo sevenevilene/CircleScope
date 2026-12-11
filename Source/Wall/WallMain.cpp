@@ -9,17 +9,27 @@
 // monitor or TV. Plugins find it by the same broadcast beacon as the cluster
 // nodes (see Node/NodeMain.cpp) and send to walls and nodes alike.
 //
+// A cell can also show a recipe (a .circlescope file, see Recipe.h): drop
+// one on it, or open one for the selected cell. Its instances are drawn by
+// the plugin's own engine here, as in the Viewer, as layers of the cell
+// under or over what the cell's stream brings, by their Layer setting.
+//
 // Keys:  F        full screen on the display the window is on (Esc leaves it)
 //        Tab / S  show or hide the setup bar (grid size, stream of each cell)
 //        arrows   select a cell          + / -  change its stream
 //        V        the side the selected cell shows its scene from
 //        T        test tone              Q      quit
 //        H        shapes: every cell a shape in space made of sine waves (Shapes.h)
+//        O        open a recipe into the selected cell   Backspace  remove it
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_opengl/juce_opengl.h>
+#include <algorithm>
 #include <array>
+#include <map>
 #include "../NetReceiver.h"
+#include "../PluginProcessor.h"
+#include "../Recipe.h"
 #include "../ScopeComponent.h"
 
 namespace
@@ -34,6 +44,7 @@ struct WallConfig
     std::vector<int> streams { 1, 2, 3, 4 };   // one per cell, row by row; 0 = off
     std::vector<int> views { 0, 0, 0, 0 };     // likewise: the side each shows its scene from (scope::Perspective)
     std::vector<int> stereos { 0, 0, 0, 0 };   // and the eye, or eyes, it shows it for (scope::Stereo)
+    juce::StringArray recipes { "", "", "", "" };   // and the recipe it shows, a full path, or none
     int depth = 100;                           // how deep stereo is, in percent
     int rate = scope::wiggleRate;              // and how often Wiggle changes eye, a second
     juce::Rectangle<int> windowBounds { 80, 80, 1280, 720 };
@@ -51,6 +62,9 @@ struct WallConfig
             streams.push_back (i % net::maxStreams + 1);
         views.assign ((size_t) numCells(), 0);
         stereos.assign ((size_t) numCells(), 0);
+        recipes.clear();
+        for (int i = 0; i < numCells(); ++i)
+            recipes.add ({});
     }
 
     void load (const juce::File& file)
@@ -69,6 +83,9 @@ struct WallConfig
         if (const auto* list = saved["stereo"].getArray(); list != nullptr && list->size() == numCells())
             for (int i = 0; i < numCells(); ++i)
                 stereos[(size_t) i] = juce::jlimit (0, scope::numStereoModes - 1, (int) list->getReference (i));
+        if (const auto* list = saved["recipes"].getArray(); list != nullptr && list->size() == numCells())
+            for (int i = 0; i < numCells(); ++i)
+                recipes.set (i, list->getReference (i).toString());
         depth = juce::jlimit (0, scope::maxStereoDepth, (int) saved.getProperty ("depth", depth));
         rate = juce::jlimit (1, scope::maxWiggleRate, (int) saved.getProperty ("rate", rate));
 
@@ -91,12 +108,17 @@ struct WallConfig
         for (int stereo : stereos)
             stereoList.add (stereo);
 
+        juce::Array<juce::var> recipeList;
+        for (const auto& path : recipes)
+            recipeList.add (path);
+
         juce::DynamicObject::Ptr root = new juce::DynamicObject();
         root->setProperty ("cols", cols);
         root->setProperty ("rows", rows);
         root->setProperty ("streams", list);
         root->setProperty ("views", viewList);
         root->setProperty ("stereo", stereoList);
+        root->setProperty ("recipes", recipeList);
         root->setProperty ("depth", depth);
         root->setProperty ("rate", rate);
         root->setProperty ("window", juce::Array<juce::var> { windowBounds.getX(), windowBounds.getY(),
@@ -108,10 +130,119 @@ struct WallConfig
 };
 
 //==============================================================================
+// The recipes loaded into the cells. Each part of one is an instance of the
+// plugin's own engine, with no audio in and nothing sent to the network,
+// whose drawing is a layer of its cell. They are kept here, not in the
+// window, which going full screen replaces.
+class CellRecipes : private juce::Timer
+{
+public:
+    struct Loaded
+    {
+        juce::File file;
+        std::vector<std::unique_ptr<CircleScopeProcessor>> instances;   // the recipe's parts, in its order
+    };
+    using Ptr = std::shared_ptr<const Loaded>;
+
+    ~CellRecipes() override { releaseAll(); }
+
+    Ptr get (int cell) const { return cell >= 0 && cell < (int) cells.size() ? cells[(size_t) cell] : nullptr; }
+
+    // Empties every cell, and gives them a new count.
+    void reset (int count)
+    {
+        for (auto& loaded : cells)
+            retire (std::move (loaded));
+        cells.assign ((size_t) count, nullptr);
+    }
+
+    bool load (int cell, const juce::File& file, juce::String& error)
+    {
+        if (cell < 0 || cell >= (int) cells.size())
+            return false;
+
+        auto read = recipe::read (file, error);
+        if (! read)
+            return false;
+
+        // Each load of a recipe has ids of its own, so the same recipe in two
+        // cells is two drawings, each summed only within itself.
+        std::map<juce::String, juce::String> newIds;
+        for (const auto& part : read->parts)
+            newIds[part.state["instanceId"].toString()] = juce::Uuid().toString();
+
+        auto loaded = std::make_shared<Loaded>();
+        loaded->file = file;
+        for (const auto& part : read->parts)
+        {
+            auto copy = part;
+            copy.state = part.state.createCopy();
+            copy.state.setProperty ("instanceId", newIds[part.state["instanceId"].toString()], nullptr);
+
+            juce::StringArray partners;
+            for (const auto& id : juce::StringArray::fromTokens (part.state["sumWith"].toString(), ",", ""))
+                if (const auto found = newIds.find (id); found != newIds.end())
+                    partners.add (found->second);
+            copy.state.setProperty ("sumWith", partners.joinIntoString (","), nullptr);
+
+            loaded->instances.push_back (std::make_unique<CircleScopeProcessor> (false));
+            recipe::apply (*loaded->instances.back(), copy, (int) scope::Clock::timeline);
+        }
+
+        // One colour scale for the whole wall: the newest wins.
+        if (scope::ColourScale scale; scale.fromString (read->colourScale))
+            scope::SceneColours::get().offer (scale, read->colourScaleChanged);
+
+        retire (std::move (cells[(size_t) cell]));
+        cells[(size_t) cell] = std::move (loaded);
+        return true;
+    }
+
+    void clear (int cell)
+    {
+        if (cell >= 0 && cell < (int) cells.size())
+            retire (std::move (cells[(size_t) cell]));
+    }
+
+    // At once: for when no scope is drawing any more.
+    void releaseAll()
+    {
+        stopTimer();
+        cells.clear();
+        retired.clear();
+    }
+
+private:
+    // A scope draws a frame's layers after it has asked for them, so one it
+    // was just told to drop may still be drawn for a moment: what is taken
+    // out of a cell goes a little later.
+    void retire (Ptr loaded)
+    {
+        if (loaded == nullptr)
+            return;
+        retired.push_back ({ std::move (loaded), juce::Time::getMillisecondCounter() });
+        startTimer (500);
+    }
+
+    void timerCallback() override
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+        retired.erase (std::remove_if (retired.begin(), retired.end(), [now] (const auto& r) { return now - r.second > 2000; }),
+                       retired.end());
+        if (retired.empty())
+            stopTimer();
+    }
+
+    std::vector<Ptr> cells;
+    std::vector<std::pair<Ptr, juce::uint32>> retired;
+};
+
+//==============================================================================
 // The window: the grid of scopes and, while setting up, a bar of controls
 // under it and a caption over each cell. With the bar hidden the cells tile
 // the window edge to edge and nothing but the scopes is drawn.
 class WallWindow : public juce::Component,
+                   public juce::FileDragAndDropTarget,
                    private juce::Timer
 {
 public:
@@ -122,9 +253,9 @@ public:
         std::function<void()> quit;
     };
 
-    WallWindow (WallConfig& configToUse, StreamReceiver& receiverToUse, bool isFullScreen,
+    WallWindow (WallConfig& configToUse, StreamReceiver& receiverToUse, CellRecipes& recipesToUse, bool isFullScreen,
                 juce::Rectangle<int> bounds, Actions actionsToUse)
-        : config (configToUse), receiver (receiverToUse), fullScreen (isFullScreen),
+        : config (configToUse), receiver (receiverToUse), recipes (recipesToUse), fullScreen (isFullScreen),
           setupVisible (! isFullScreen), actions (std::move (actionsToUse))
     {
         setOpaque (true);
@@ -180,9 +311,11 @@ public:
         shapesButton.onClick = [this] { receiver.setShapes (shapesButton.getToggleState()); };
         shapesButton.setTooltip ("Every cell shows a shape in space, drawn from three sounds of sine waves");
         fullScreenButton.onClick = [this] { actions.toggleFullScreen(); };
+        recipeButton.setTooltip ("A recipe (.circlescope) for this cell, drawn as layers of it; or drop one on a cell");
+        recipeButton.onClick = [this] { showRecipeMenu(); };
 
         for (juce::Component* c : std::initializer_list<juce::Component*> { &colsLabel, &colsBox, &rowsLabel, &rowsBox, &cellLabel,
-                                                                            &streamBox, &viewBox, &stereoBox, &depthBox, &rateBox, &testButton, &shapesButton, &fullScreenButton, &hint })
+                                                                            &streamBox, &viewBox, &stereoBox, &depthBox, &rateBox, &recipeButton, &testButton, &shapesButton, &fullScreenButton, &hint })
         {
             c->setWantsKeyboardFocus (false);   // the keys stay with the window
             bar.addAndMakeVisible (c);
@@ -224,30 +357,42 @@ public:
             const auto outer = cellBounds (i);
             auto caption = outer.reduced (cellGap).removeFromTop (captionHeight).reduced (4, 0);
 
-            if (i == selected)
+            if (i == selected || i == dropCell)
             {
-                g.setColour (juce::Colour (0xff7f77dd));
+                g.setColour (i == dropCell ? juce::Colour (0xff97c459) : juce::Colour (0xff7f77dd));
                 g.drawRect (outer.reduced (1), 2);
             }
 
-            juce::String status = "off";
-            auto statusColour = juce::Colours::white.withAlpha (0.35f);
+            const auto shown = recipes.get (i);
+            juce::String status = shown != nullptr ? "recipe" : "off";
+            auto statusColour = shown != nullptr ? juce::Colour (0xff97c459) : juce::Colours::white.withAlpha (0.35f);
             if (stream > 0)
             {
                 const int layers = receiver.getNumLayers (stream);
                 status = receiver.testTone.load() ? "test tone" : receiver.getShapes() ? receiver.getShapeName (stream)
                                                                 : layers > 1 ? juce::String (layers) + " layers"
                                                                 : layers == 1 ? "live" : "no signal";
-                if (layers > 0)
+                if (shown != nullptr)
+                    status = "recipe + " + status;
+                if (layers > 0 || shown != nullptr)
                     statusColour = juce::Colour (0xff97c459);
             }
 
             g.setColour (juce::Colours::white.withAlpha (i == selected ? 0.95f : 0.6f));
             const int view = config.views[(size_t) i], stereo = config.stereos[(size_t) i];
-            g.drawText (stream == 0 ? juce::String ("Empty")
-                                    : "Stream " + juce::String (stream) + (view > 0 ? juce::String ("  ") + scope::perspectiveNames[view] : juce::String())
-                                                                        + (stereo > 0 ? juce::String ("  ") + scope::stereoNames[stereo] : juce::String()),
-                        caption, juce::Justification::centredLeft);
+            juce::StringArray what;
+            if (shown != nullptr)
+                what.add (shown->file.getFileNameWithoutExtension());
+            if (stream > 0)
+                what.add ("Stream " + juce::String (stream));
+            if (what.isEmpty())
+                what.add ("Empty");
+            else
+            {
+                if (view > 0)   what.add (scope::perspectiveNames[view]);
+                if (stereo > 0) what.add (scope::stereoNames[stereo]);
+            }
+            g.drawText (what.joinIntoString ("  "), caption, juce::Justification::centredLeft);
             g.setColour (statusColour);
             g.drawText (status, caption, juce::Justification::centredRight);
         }
@@ -273,6 +418,7 @@ public:
             place (stereoBox, 112);
             place (depthBox, 104);
             place (rateBox, 76);
+            place (recipeButton, 76);
             row.removeFromLeft (12);
             place (testButton, 96);
             place (shapesButton, 76);
@@ -304,6 +450,12 @@ public:
             return true;
         }
 
+        if (setupVisible && (key == juce::KeyPress::backspaceKey || key == juce::KeyPress::deleteKey))
+        {
+            removeRecipe (selected);
+            return true;
+        }
+
         if (setupVisible)
         {
             const int cols = config.cols, count = (int) cells.size();
@@ -322,6 +474,7 @@ public:
             case 't': receiver.testTone.store (! receiver.testTone.load()); return true;
             case 'h': receiver.setShapes (! receiver.getShapes()); return true;
             case 'v': if (setupVisible) setCellView (selected, (config.views[(size_t) selected] + 1) % scope::numPerspectives); return true;
+            case 'o': if (setupVisible) askForRecipe (selected); return true;
             case 'e': if (setupVisible) setCellStereo (selected, (config.stereos[(size_t) selected] + 1) % scope::numStereoModes); return true;
             case '+':
             case '=': if (setupVisible) setCellStream (selected, juce::jmin (net::maxStreams, stream + 1)); return true;
@@ -350,6 +503,27 @@ public:
 
     void userTriedToCloseWindow() override { actions.quit(); }
 
+    // A recipe dropped on a cell is loaded into it.
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        return std::any_of (files.begin(), files.end(), [] (const juce::String& f) { return juce::File (f).hasFileExtension (recipe::extension); });
+    }
+
+    void fileDragMove (const juce::StringArray&, int x, int y) override { setDropCell (cellAt ({ x, y })); }
+    void fileDragExit (const juce::StringArray&) override { setDropCell (-1); }
+
+    void filesDropped (const juce::StringArray& files, int x, int y) override
+    {
+        setDropCell (-1);
+        const int cell = cellAt ({ x, y });
+        for (const auto& f : files)
+            if (cell >= 0 && juce::File (f).hasFileExtension (recipe::extension))
+            {
+                loadRecipe (cell, juce::File (f));
+                return;
+            }
+    }
+
     bool isFullScreen() const { return fullScreen; }
 
 private:
@@ -365,6 +539,7 @@ private:
     {
         int cols = 1, rows = 1;
         std::vector<int> streams;
+        std::vector<CellRecipes::Ptr> recipes;   // held, so a scope never draws one that has gone
 
         // The part of an instance's picture that belongs in a cell. A divided
         // instance spreads one picture over the smallest block of cells that
@@ -393,15 +568,35 @@ private:
     };
 
     // Called on the GL thread: the layers of one cell.
+    // A recipe's are mixed in with the stream's by their Layer setting, a
+    // recipe's first where they are level, and each fills the cell.
     static int layersFor (const StreamReceiver& receiver, const Grid& grid, int cell, ScopeComponent::LayerList& list)
     {
-        StreamReceiver::LayerList heard;
-        const int count = receiver.getLayers (grid.streams[(size_t) cell], heard);
-        for (int i = 0; i < count; ++i)
+        struct Found { ScopeComponent::Layer layer; float order; };
+        std::array<Found, ScopeComponent::maxLayers + StreamReceiver::maxLayersPerStream> found;
+        int count = 0;
+
+        if (const auto& loaded = grid.recipes[(size_t) cell])
+            for (const auto& instance : loaded->instances)
+                if (count < ScopeComponent::maxLayers)
+                    found[(size_t) count++] = { { &instance->feed, {} }, instance->feed.params.get (scope::pLayer) };
+
+        if (const int stream = grid.streams[(size_t) cell]; stream > 0)
         {
-            const auto& layer = heard[(size_t) i];
-            list[(size_t) i] = { layer.feed, grid.viewFor (cell, layer.streamMask, layer.feed->params.get (scope::pDivide) > 0.5f) };
+            StreamReceiver::LayerList heard;
+            const int heardCount = receiver.getLayers (stream, heard);
+            for (int i = 0; i < heardCount; ++i)
+            {
+                const auto& layer = heard[(size_t) i];
+                found[(size_t) count++] = { { layer.feed, grid.viewFor (cell, layer.streamMask, layer.feed->params.get (scope::pDivide) > 0.5f) },
+                                            layer.feed->params.get (scope::pLayer) };
+            }
         }
+
+        std::stable_sort (found.begin(), found.begin() + count, [] (const Found& a, const Found& b) { return a.order < b.order; });
+        count = juce::jmin (count, ScopeComponent::maxLayers);
+        for (int i = 0; i < count; ++i)
+            list[(size_t) i] = found[(size_t) i].layer;
         return count;
     }
 
@@ -412,6 +607,8 @@ private:
         newGrid->cols = config.cols;
         newGrid->rows = config.rows;
         newGrid->streams = config.streams;
+        for (int i = 0; i < config.numCells(); ++i)
+            newGrid->recipes.push_back (recipes.get (i));
         grid = newGrid;
 
         for (int i = 0; i < (int) cells.size(); ++i)
@@ -449,7 +646,7 @@ private:
         auto& cell = cells[(size_t) index];
         cell.stream = config.streams[(size_t) index];
 
-        if (cell.stream == 0)
+        if (cell.stream == 0 && recipes.get (index) == nullptr)
         {
             cell.scope.reset();
         }
@@ -474,6 +671,7 @@ private:
             return;
 
         config.setGrid (cols, rows);
+        recipes.reset (config.numCells());
         rebuildCells();
         actions.configChanged();
     }
@@ -513,6 +711,85 @@ private:
         actions.configChanged();
     }
 
+    void loadRecipe (int index, const juce::File& file)
+    {
+        if (index < 0 || index >= (int) cells.size())
+            return;
+
+        juce::String error;
+        if (! recipes.load (index, file, error))
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Could not open " + file.getFileName(), error);
+            return;
+        }
+
+        config.recipes.set (index, file.getFullPathName());
+        recipeChanged (index);
+    }
+
+    void removeRecipe (int index)
+    {
+        if (recipes.get (index) == nullptr)
+            return;
+
+        recipes.clear (index);
+        config.recipes.set (index, {});
+        recipeChanged (index);
+    }
+
+    void recipeChanged (int index)
+    {
+        rebuildCell (index);
+        updateScopes();
+        select (index);
+        resized();
+        actions.configChanged();
+    }
+
+    void askForRecipe (int index)
+    {
+        // Where the last one came from, or where the plugin saves them.
+        juce::File start = juce::File::getSpecialLocation (juce::File::userPicturesDirectory);
+        for (const auto& path : config.recipes)
+            if (path.isNotEmpty() && juce::File (path).getParentDirectory().isDirectory())
+                start = juce::File (path).getParentDirectory();
+
+        chooser = std::make_unique<juce::FileChooser> ("Open a recipe for cell " + juce::String (index + 1), start, "*" + recipe::extension);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [this, index] (const juce::FileChooser& fc)
+                              {
+                                  if (fc.getResult() != juce::File())
+                                      loadRecipe (index, fc.getResult());
+                              });
+    }
+
+    void showRecipeMenu()
+    {
+        const int index = selected;
+        juce::PopupMenu menu;
+        menu.addItem ("Open recipe...  (O)", [this, index] { askForRecipe (index); });
+        if (const auto loaded = recipes.get (index))
+            menu.addItem ("Remove " + loaded->file.getFileNameWithoutExtension() + "  (Backspace)", [this, index] { removeRecipe (index); });
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (recipeButton));
+    }
+
+    int cellAt (juce::Point<int> position) const
+    {
+        for (int i = 0; i < (int) cells.size(); ++i)
+            if (cellBounds (i).contains (position))
+                return i;
+        return -1;
+    }
+
+    void setDropCell (int index)
+    {
+        if (dropCell != index)
+        {
+            dropCell = index;
+            repaint();
+        }
+    }
+
     void select (int index)
     {
         selected = index;
@@ -520,6 +797,7 @@ private:
         streamBox.setSelectedId (cells[(size_t) index].stream + 1, juce::dontSendNotification);
         viewBox.setSelectedId (config.views[(size_t) index] + 1, juce::dontSendNotification);
         stereoBox.setSelectedId (config.stereos[(size_t) index] + 1, juce::dontSendNotification);
+        recipeButton.setButtonText (recipes.get (index) != nullptr ? "Recipe *" : "Recipe...");
         repaint();
     }
 
@@ -576,20 +854,22 @@ private:
 
     WallConfig& config;
     StreamReceiver& receiver;
+    CellRecipes& recipes;
     const bool fullScreen;
     bool setupVisible;
     Actions actions;
 
     std::vector<Cell> cells;
     std::shared_ptr<const Grid> grid;   // what the cells' scopes are drawing from
-    int selected = 0;
+    int selected = 0, dropCell = -1;
     juce::Rectangle<int> gridArea;
+    std::unique_ptr<juce::FileChooser> chooser;
 
     juce::Component bar;
     juce::Label colsLabel, rowsLabel, cellLabel, hint;
     juce::ComboBox colsBox, rowsBox, streamBox, viewBox, stereoBox, depthBox, rateBox;
     juce::ToggleButton testButton { "Test tone" }, shapesButton { "Shapes" };
-    juce::TextButton fullScreenButton;
+    juce::TextButton fullScreenButton, recipeButton { "Recipe..." };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WallWindow)
 };
@@ -620,7 +900,9 @@ public:
                          "  --config FILE    where the settings are kept\n"
                          "  --test           start with the local test tone on\n"
                          "  --shapes         start with the shapes on: a shape in space made of sine waves in every cell\n"
-                         "Keys: F full screen, Esc leave it, Tab/S setup bar, arrows select a cell, +/- its stream, V its view, E its eye (stereo), T test tone, H shapes, Q quit\n";
+                         "Keys: F full screen, Esc leave it, Tab/S setup bar, arrows select a cell, +/- its stream, V its view, E its eye (stereo),\n"
+                         "      O open a recipe into it, Backspace remove it, T test tone, H shapes, Q quit\n"
+                         "A recipe (.circlescope) dropped on a cell is drawn there as layers of it.\n";
             quit();
             return;
         }
@@ -635,6 +917,17 @@ public:
         if (const auto grid = juce::StringArray::fromTokens (option ("--grid").toLowerCase(), "x", ""); grid.size() == 2)
             if (grid[0].getIntValue() != config.cols || grid[1].getIntValue() != config.rows)
                 config.setGrid (grid[0].getIntValue(), grid[1].getIntValue());
+
+        // The recipes the cells showed last time; one that has gone is let go.
+        recipes.reset (config.numCells());
+        for (int i = 0; i < config.numCells(); ++i)
+            if (const auto path = config.recipes[i]; path.isNotEmpty())
+                if (juce::String error; ! recipes.load (i, juce::File (path), error))
+                {
+                    juce::Logger::writeToLog ("CircleScope Wall: cell " + juce::String (i + 1) + " left empty, " + path + ": " + error);
+                    config.recipes.set (i, {});
+                    saveDue = true;
+                }
 
         if (args.contains ("--fullscreen")) config.fullScreen = true;
         if (args.contains ("--windowed"))   config.fullScreen = false;
@@ -659,6 +952,7 @@ public:
         stopTimer();
         cancelPendingUpdate();
         closeWindow();
+        recipes.releaseAll();
         if (saveDue)
             config.save (configFile);
     }
@@ -690,7 +984,7 @@ private:
         actions.configChanged = [this] { saveDue = beaconDue = true; };
         actions.toggleFullScreen = [this] { triggerAsyncUpdate(); };
         actions.quit = [] { juce::JUCEApplicationBase::quit(); };
-        window = std::make_unique<WallWindow> (config, receiver, config.fullScreen, bounds, std::move (actions));
+        window = std::make_unique<WallWindow> (config, receiver, recipes, config.fullScreen, bounds, std::move (actions));
 
        #if JUCE_MAC
         if (config.fullScreen)   // hides the menu bar and the Dock
@@ -764,6 +1058,7 @@ private:
     WallConfig config;
     int displayNumber = 0;
     StreamReceiver receiver;
+    CellRecipes recipes;                  // before the window, which draws them
     std::unique_ptr<WallWindow> window;
     juce::DatagramSocket beaconSocket { true };
     bool saveDue = false, beaconDue = false;
