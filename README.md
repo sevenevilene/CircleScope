@@ -375,8 +375,16 @@ shown (frozen and stepped to, or now) and every setting of the instance
 and of those summed with it, curves, slices and colour scale included, as
 a `.circlescope` file in `Pictures/CircleScope`. It is small: about 0.7 s of
 sound per instance, which is all the analyser reads. It is a zip of
-`recipe.xml` (the settings, as the plugin keeps them in a session) and a
-32-bit float WAV per instance.
+`recipe.xml` (the settings, as the plugin keeps them in a session), a
+32-bit float WAV per instance, and `thumbnail.png`, the picture as it was
+on the screen (its longer side 1024 px), only to look at.
+
+In the Finder a recipe's icon is its drawing, and Quick Look (space bar)
+shows it, through a Quick Look extension inside CircleScope Viewer. The
+Finder finds it once the Viewer has been opened from where it was built;
+after moving or rebuilding the Viewer, open it once again (or
+`lsregister -f` it). Recipes saved before thumbnails, or while the scope
+drew nothing (its window hidden), keep the plain icon.
 
 **CircleScope Viewer** opens a recipe (double-click it, drop it on the
 window, or File > Open) and draws it again with the plugin's own scope and
@@ -530,6 +538,7 @@ render to: add `video=HDMI-A-1:1920x1080@60D` to `/boot/firmware/cmdline.txt`.
 - `Source/SliceLayers.h`: the viewer's Layers panel: each slice's mode, opacity, eye and lock
 - `Source/Recipe.*`: a drawing as its sound and settings, saved and read back
 - `Source/Viewer/ViewerMain.cpp`: the viewer, which draws a recipe again with the plugin's editor
+- `Source/QuickLook/`: the viewer's Quick Look extension, which shows a recipe's thumbnail in the Finder
 - `Source/NetProtocol.h`, `NetSender.h`, `NetReceiver.h`: wire format, the plugin's sender, the receiver of walls and nodes
 - `Source/Wall/WallMain.cpp`: the wall
 - `Source/Shapes.h`: the wall's shapes made of sine waves

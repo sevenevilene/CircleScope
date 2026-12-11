@@ -95,6 +95,12 @@ public:
     std::function<void (const juce::Image&)> onPreview;
     void setPreviewIntervalMs (int ms) { previewIntervalMs.store (ms); }
 
+    // A small copy of the next frame, its longer side at most thumbnailMaxSide
+    // (a recipe's thumbnail). done runs on the message thread, and never if
+    // no frame is drawn (the window hidden), so whoever asks needs a timeout.
+    static constexpr int thumbnailMaxSide = 1024;
+    void takeThumbnail (std::function<void (const juce::Image&)> done);
+
     // Saves the picture as it is now as a PNG, much larger than the
     // screen: the next frame is drawn once more at that size. onImageSaved
     // says how it went, on the message thread. newImageFile is a file in
@@ -183,6 +189,8 @@ private:
     void saveWantedVolume (GLuint screenFbo, int w, int h);
     void saveWantedSlices (GLuint screenFbo, int w, int h);
     void capturePreview (GLuint screenFbo, int w, int h);
+    void captureThumbnails (GLuint screenFbo, int w, int h);
+    juce::Image shrinkFrame (GLuint screenFbo, int w, int h, int maxSide, bool exact = false);
     void addTrajectoryGuides();
     void addGoniometerGuides (float correlation);
     void addFullScreenQuad (float r, float g, float b, float a);
@@ -230,6 +238,7 @@ private:
 
     juce::SpinLock imageLock;
     juce::File imageWanted, volumeWanted, slicesWanted;   // where to save the next frame, or its field as a volume or as slices, if anywhere
+    std::vector<std::function<void (const juce::Image&)>> thumbnailsWanted;
 
     juce::SpinLock rendererNameLock;
     juce::String rendererName;

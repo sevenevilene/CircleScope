@@ -123,7 +123,7 @@ void CircleScopeEditor::saveRecipe (juce::File file)
         file = ScopeComponent::newImageFile (recipe::extension);
 
     juce::Component::SafePointer<CircleScopeEditor> safeThis (this);
-    recipe::save (scopeProcessor, file, [safeThis, file] (bool saved, int parts)
+    recipe::save (scopeProcessor, &scope, file, [safeThis, file] (bool saved, int parts)
     {
         if (safeThis != nullptr)
             safeThis->showMessage (savedMessage (file, saved, parts));

@@ -97,12 +97,31 @@ target_link_libraries(CircleScopeControl
 #===============================================================================
 # Viewer: opens a recipe (a drawing's sound and settings, Source/Recipe.h)
 # and draws it again live, with the plugin's own editor and no audio in.
+#
+# It declares the recipe's type (com.circlescope.recipe, .circlescope) and
+# opens it; its Quick Look extension (below) gives recipes their drawing as
+# their icon in the Finder.
+set(CIRCLESCOPE_VIEWER_PLIST "<plist version=\"1.0\"><dict>
+<key>NSLocalNetworkUsageDescription</key><string>CircleScope sends its drawing and settings to its display nodes on the local network.</string>
+<key>UTExportedTypeDeclarations</key><array><dict>
+  <key>UTTypeIdentifier</key><string>com.circlescope.recipe</string>
+  <key>UTTypeDescription</key><string>CircleScope recipe</string>
+  <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+  <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>circlescope</string></array></dict>
+</dict></array>
+<key>CFBundleDocumentTypes</key><array><dict>
+  <key>CFBundleTypeName</key><string>CircleScope recipe</string>
+  <key>CFBundleTypeRole</key><string>Editor</string>
+  <key>LSHandlerRank</key><string>Owner</string>
+  <key>LSItemContentTypes</key><array><string>com.circlescope.recipe</string></array>
+</dict></array>
+</dict></plist>")
+
 juce_add_gui_app(CircleScopeViewer
     PRODUCT_NAME "CircleScope Viewer"
     COMPANY_NAME "CircleScope"
     BUNDLE_ID "com.circlescope.viewer"
-    DOCUMENT_EXTENSIONS circlescope
-    PLIST_TO_MERGE "${CIRCLESCOPE_PLIST}")
+    PLIST_TO_MERGE "${CIRCLESCOPE_VIEWER_PLIST}")
 
 target_sources(CircleScopeViewer PRIVATE
     Source/Viewer/ViewerMain.cpp
@@ -125,6 +144,42 @@ target_link_libraries(CircleScopeViewer
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+# The Quick Look extension (Source/QuickLook): draws the thumbnail a recipe
+# carries as its icon and preview. Built on its own, then put in the Viewer's
+# PlugIns folder, so the Finder finds it once the Viewer has been opened (or
+# registered). An extension must be sandboxed, so it is signed with that.
+if(APPLE)
+    enable_language(OBJC)
+    add_executable(CircleScopeQuickLook MACOSX_BUNDLE Source/QuickLook/ThumbnailProvider.m)
+    set_target_properties(CircleScopeQuickLook PROPERTIES
+        OUTPUT_NAME "CircleScopeThumbnails"
+        BUNDLE_EXTENSION appex
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Source/QuickLook/Info.plist.in"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.circlescope.viewer.thumbnails"
+        MACOSX_BUNDLE_BUNDLE_NAME "CircleScopeThumbnails"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        XCODE_PRODUCT_TYPE "com.apple.product-type.app-extension")
+    target_compile_options(CircleScopeQuickLook PRIVATE -fobjc-arc -fapplication-extension)
+    target_link_options(CircleScopeQuickLook PRIVATE -fapplication-extension -e _NSExtensionMain)
+    target_link_libraries(CircleScopeQuickLook PRIVATE
+        "-framework Foundation" "-framework AppKit" "-framework QuickLookThumbnailing" z)
+    add_custom_command(TARGET CircleScopeQuickLook POST_BUILD
+        COMMAND xattr -cr "$<TARGET_BUNDLE_DIR:CircleScopeQuickLook>"   # codesign refuses Finder info, which a synced folder adds
+        COMMAND codesign --force --sign - --entitlements "${CMAKE_CURRENT_SOURCE_DIR}/Source/QuickLook/QuickLook.entitlements"
+                "$<TARGET_BUNDLE_DIR:CircleScopeQuickLook>"
+        VERBATIM)
+
+    add_dependencies(CircleScopeViewer CircleScopeQuickLook)
+    add_custom_command(TARGET CircleScopeViewer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_BUNDLE_DIR:CircleScopeViewer>/Contents/PlugIns/CircleScopeThumbnails.appex"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_BUNDLE_DIR:CircleScopeQuickLook>"
+                "$<TARGET_BUNDLE_DIR:CircleScopeViewer>/Contents/PlugIns/CircleScopeThumbnails.appex"
+        COMMAND xattr -cr "$<TARGET_BUNDLE_DIR:CircleScopeViewer>"
+        COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:CircleScopeViewer>"
+        VERBATIM)
+endif()
 
 #===============================================================================
 # The plugin. AU only exists on macOS.

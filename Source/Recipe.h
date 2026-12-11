@@ -2,12 +2,14 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_data_structures/juce_data_structures.h>
+#include <juce_graphics/juce_graphics.h>
 #include <memory>
 #include <optional>
 #include <vector>
 #include "ScopeSource.h"
 
 class CircleScopeProcessor;
+class ScopeComponent;
 
 // A recipe: a drawing kept as what makes it, not as pixels. The field is
 // not stored anywhere; the scope works it out from the sound and the
@@ -29,6 +31,11 @@ class CircleScopeProcessor;
 //   part 1.wav    each part's sound, stereo 32-bit float, samples long,
 //   part 2.wav    ...ending at the moment shown. The parts' sounds are of
 //                 the same moments, as the analyser lined them up.
+//   thumbnail.png the picture as it was on the screen, its longer side at
+//                 most 1024 px, stored uncompressed. Only to look at: the
+//                 Finder and Quick Look show it (CircleScope Viewer's
+//                 Quick Look extension, Source/QuickLook). A recipe saved
+//                 while its scope drew nothing has none.
 namespace recipe
 {
     inline const juce::String extension { ".circlescope" };
@@ -48,6 +55,7 @@ namespace recipe
         std::vector<Part> parts;                 // the instance saved from first, then those summed with it
         juce::String colourScale;                // ColourScale::toString
         juce::int64 colourScaleChanged = 0;
+        juce::Image thumbnail;                   // may be invalid
     };
 
     // The drawing of an instance as it is shown now: its sound (frozen and
@@ -58,9 +66,10 @@ namespace recipe
     bool write (const Recipe&, const juce::File&);
 
     // capture now, on the message thread, so it is of the moment shown;
-    // write on another thread. done hears on the message thread whether it
-    // was saved, and how many instances the recipe holds.
-    void save (CircleScopeProcessor&, const juce::File&, std::function<void (bool saved, int parts)> done);
+    // then the thumbnail, the scope's next frame (if a scope is given and
+    // draws one soon); write on another thread. done hears on the message
+    // thread whether it was saved, and how many instances the recipe holds.
+    void save (CircleScopeProcessor&, ScopeComponent*, const juce::File&, std::function<void (bool saved, int parts)> done);
     std::optional<Recipe> read (const juce::File&, juce::String& error);
 
     // Gives an instance a part: its settings, then its sound, which takes

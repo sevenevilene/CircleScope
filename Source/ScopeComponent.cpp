@@ -2002,6 +2002,7 @@ void ScopeComponent::renderOpenGL()
     glEnable (GL_BLEND);
 
     capturePreview ((GLuint) screenFbo, w, h);
+    captureThumbnails ((GLuint) screenFbo, w, h);
 
     if (vao != 0)
         glBindVertexArray (0);
@@ -2548,15 +2549,12 @@ void ScopeComponent::drawScene (GLuint screenFbo, int w, int h, float scale, dou
 }
 
 // Shrinks the finished frame by repeated halving (each step a clean 2x2
-// average) and hands the small copy to onPreview.
-void ScopeComponent::capturePreview (GLuint screenFbo, int w, int h)
+// average) until its longer side is at most maxSide, or as near as four
+// halvings get, and reads the small copy back. exact: the last step goes
+// to maxSide itself (less than half, so still clean) rather than halving
+// past it.
+juce::Image ScopeComponent::shrinkFrame (GLuint screenFbo, int w, int h, int maxSide, bool exact)
 {
-    const int interval = previewIntervalMs.load();
-    const double now = juce::Time::getMillisecondCounterHiRes();
-    if (interval <= 0 || onPreview == nullptr || now - lastPreviewMs < (double) interval)
-        return;
-    lastPreviewMs = now;
-
     glDisable (GL_BLEND);
     GLuint from = screenFbo;
     int fromW = w, fromH = h;
@@ -2564,7 +2562,15 @@ void ScopeComponent::capturePreview (GLuint screenFbo, int w, int h)
 
     for (auto& target : previewTargets)
     {
-        const int toW = juce::jmax (1, fromW / 2), toH = juce::jmax (1, fromH / 2);
+        if (juce::jmax (fromW, fromH) <= maxSide && last != nullptr)
+            break;
+        int toW = juce::jmax (1, fromW / 2), toH = juce::jmax (1, fromH / 2);
+        if (exact && juce::jmax (toW, toH) < maxSide && juce::jmax (fromW, fromH) > maxSide)
+        {
+            const float fit = (float) maxSide / (float) juce::jmax (fromW, fromH);
+            toW = juce::jmax (1, juce::roundToInt ((float) fromW * fit));
+            toH = juce::jmax (1, juce::roundToInt ((float) fromH * fit));
+        }
         target.ensure (toW, toH, false);
         glBindFramebuffer (GL_READ_FRAMEBUFFER, from);
         glBindFramebuffer (GL_DRAW_FRAMEBUFFER, target.fbo);
@@ -2574,8 +2580,6 @@ void ScopeComponent::capturePreview (GLuint screenFbo, int w, int h)
         from = target.fbo;
         fromW = toW;
         fromH = toH;
-        if (toW <= previewMaxWidth)
-            break;
     }
 
     previewPixels.resize ((size_t) (fromW * fromH * 4));
@@ -2585,7 +2589,8 @@ void ScopeComponent::capturePreview (GLuint screenFbo, int w, int h)
     glBindFramebuffer (GL_FRAMEBUFFER, screenFbo);
     glEnable (GL_BLEND);
 
-    juce::Image image (juce::Image::RGB, fromW, fromH, false);
+    // Not the platform's own kind of image: it goes to other threads.
+    juce::Image image (juce::Image::RGB, fromW, fromH, false, juce::SoftwareImageType());
     {
         juce::Image::BitmapData pixels (image, juce::Image::BitmapData::writeOnly);
         for (int y = 0; y < fromH; ++y)
@@ -2595,5 +2600,40 @@ void ScopeComponent::capturePreview (GLuint screenFbo, int w, int h)
                 pixels.setPixelColour (x, y, juce::Colour (src[0], src[1], src[2]));
         }
     }
-    onPreview (image);
+    return image;
+}
+
+// A small copy of the frame, now and then, for onPreview.
+void ScopeComponent::capturePreview (GLuint screenFbo, int w, int h)
+{
+    const int interval = previewIntervalMs.load();
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (interval <= 0 || onPreview == nullptr || now - lastPreviewMs < (double) interval)
+        return;
+    lastPreviewMs = now;
+    onPreview (shrinkFrame (screenFbo, w, h, previewMaxWidth));
+}
+
+void ScopeComponent::takeThumbnail (std::function<void (const juce::Image&)> done)
+{
+    const juce::SpinLock::ScopedLockType lock (imageLock);
+    thumbnailsWanted.push_back (std::move (done));
+}
+
+void ScopeComponent::captureThumbnails (GLuint screenFbo, int w, int h)
+{
+    std::vector<std::function<void (const juce::Image&)>> wanted;
+    {
+        const juce::SpinLock::ScopedLockType lock (imageLock);
+        std::swap (wanted, thumbnailsWanted);
+    }
+    if (wanted.empty())
+        return;
+
+    auto image = shrinkFrame (screenFbo, w, h, thumbnailMaxSide, true);
+    juce::MessageManager::callAsync ([callbacks = std::move (wanted), image]
+    {
+        for (auto& done : callbacks)
+            done (image);
+    });
 }

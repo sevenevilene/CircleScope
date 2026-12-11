@@ -121,7 +121,7 @@ public:
             file = ScopeComponent::newImageFile (recipe::extension);
 
         juce::Component::SafePointer<ViewerEditor> safeThis (this);
-        recipe::save (scopeProcessor, file, [safeThis, file] (bool saved, int parts)
+        recipe::save (scopeProcessor, &scope, file, [safeThis, file] (bool saved, int parts)
         {
             if (safeThis != nullptr)
                 safeThis->showMessage (CircleScopeEditor::savedMessage (file, saved, parts));

@@ -1,11 +1,15 @@
 #include "Recipe.h"
 #include "PluginProcessor.h"
+#include "ScopeComponent.h"
 
 namespace recipe
 {
 namespace
 {
     constexpr int version = 1;
+
+    const juce::String thumbnailName { "thumbnail.png" };
+    constexpr int thumbnailWaitMs = 1000;   // for the scope's next frame, before saving without
 
     juce::String partFileName (size_t index) { return "part " + juce::String ((int) index + 1) + ".wav"; }
 
@@ -154,6 +158,17 @@ bool write (const Recipe& recipe, const juce::File& file)
         zip.addEntry (bytes.release(), 6, partFileName (i), juce::Time::getCurrentTime());
     }
 
+    if (recipe.thumbnail.isValid())
+    {
+        juce::MemoryOutputStream png;
+        if (juce::PNGImageFormat().writeImageToStream (recipe.thumbnail, png))
+        {
+            // Stored, not deflated: a PNG is compressed already, and Quick Look reads it straight out.
+            const auto block = png.getMemoryBlock();
+            zip.addEntry (new juce::MemoryInputStream (block, true), 0, thumbnailName, juce::Time::getCurrentTime());
+        }
+    }
+
     const auto xml = root.toXmlString();
     zip.addEntry (new juce::MemoryInputStream (xml.toRawUTF8(), xml.getNumBytesAsUTF8(), true), 6, "recipe.xml", juce::Time::getCurrentTime());
 
@@ -168,15 +183,34 @@ bool write (const Recipe& recipe, const juce::File& file)
     return temp.overwriteTargetFileWithTemporary();
 }
 
-void save (CircleScopeProcessor& processor, const juce::File& file, std::function<void (bool, int)> done)
+void save (CircleScopeProcessor& processor, ScopeComponent* scope, const juce::File& file, std::function<void (bool, int)> onSaved)
 {
-    auto made = std::make_shared<Recipe> (capture (processor));
-    juce::Thread::launch ([made, file, done = std::move (done)]
+    struct Saving
     {
-        const bool saved = write (*made, file);
-        const int parts = (int) made->parts.size();
-        juce::MessageManager::callAsync ([done, saved, parts] { if (done) done (saved, parts); });
-    });
+        Recipe recipe;
+        bool started = false;   // message thread
+    };
+    auto saving = std::make_shared<Saving>();
+    saving->recipe = capture (processor);
+
+    // With the thumbnail, or without it once the scope has had long enough.
+    auto finish = [saving, file, done = std::move (onSaved)] (const juce::Image& thumbnail)
+    {
+        if (std::exchange (saving->started, true))
+            return;
+        saving->recipe.thumbnail = thumbnail;
+        juce::Thread::launch ([saving, file, done]
+        {
+            const bool saved = recipe::write (saving->recipe, file);
+            const int parts = (int) saving->recipe.parts.size();
+            juce::MessageManager::callAsync ([done, saved, parts] { if (done) done (saved, parts); });
+        });
+    };
+
+    if (scope == nullptr)
+        return finish ({});
+    scope->takeThumbnail (finish);
+    juce::Timer::callAfterDelay (thumbnailWaitMs, [finish] { finish ({}); });
 }
 
 std::optional<Recipe> read (const juce::File& file, juce::String& error)
@@ -209,6 +243,8 @@ std::optional<Recipe> read (const juce::File& file, juce::String& error)
 
     Recipe recipe;
     recipe.colourScale = root["colourScale"].toString();
+    if (auto png = text (thumbnailName))
+        recipe.thumbnail = juce::PNGImageFormat().decodeImage (*png);
     recipe.colourScaleChanged = root["colourScaleChanged"].toString().getLargeIntValue();
 
     juce::WavAudioFormat format;
